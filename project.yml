@@ -1,0 +1,52 @@
+﻿name: FPSHUD
+options:
+  bundleIdPrefix: com.wurezhwe
+  # Floor stays at 16.0 so the IPA still installs on older devices; the Liquid
+  # Glass APIs are behind #available(iOS 26) and the build itself uses the
+  # iOS 26 SDK.
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
+    ENABLE_BITCODE: NO
+    SWIFT_OPTIMIZATION_LEVEL: "-O"
+    # Build against the newest SDK the runner has; runtime checks guard the
+    # newer APIs so the 16.0 deployment target is still honoured.
+    SDKROOT: iphoneos
+
+targets:
+  FPSHUD:
+    type: application
+    platform: iOS
+    sources:
+      - path: ios-app
+    dependencies:
+      - framework: MetalHUDFFI.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_NAME: FPSHUD
+        PRODUCT_BUNDLE_IDENTIFIER: com.fishhud.fpshud
+        INFOPLIST_FILE: ios-app/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        # Both are needed: idevice's TLS stack (aws-lc-rs) and its C++ deps.
+        OTHER_LDFLAGS: "-lc++ -lz"
+
+schemes:
+  FPSHUD:
+    build:
+      targets:
+        FPSHUD: all
+    archive:
+      customArchiveName: FPSHUD

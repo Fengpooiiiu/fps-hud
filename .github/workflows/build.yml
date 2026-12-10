@@ -1,0 +1,97 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  IPHONEOS_DEPLOYMENT_TARGET: '16.0'
+
+jobs:
+  build:
+    name: Rust + Xcode -> unsigned IPA
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
+          swift --version || true
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust-core/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust-core/Cargo.toml', 'rust-core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Add iOS target
+        run: rustup target add aarch64-apple-ios
+
+      - name: Build Rust static library
+        run: |
+          chmod +x scripts/build-rust.sh
+          ./scripts/build-rust.sh
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build app (no signing)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project FPSHUD.xcodeproj \
+            -scheme FPSHUD \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_ENTITLEMENTS="" \
+            clean build | tee build.log
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="$(find build/DerivedData/Build/Products -name 'FPSHUD.app' -type d | head -n 1)"
+          test -d "$APP_PATH" || { echo "no FPSHUD.app"; find build -name '*.app' | head; exit 1; }
+          rm -rf build/Payload build/FPSHUD.ipa
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/FPSHUD.app
+          rm -rf build/Payload/FPSHUD.app/_CodeSignature
+          rm -f build/Payload/FPSHUD.app/embedded.mobileprovision
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/Payload/FPSHUD.app/Info.plist
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/Payload/FPSHUD.app/Info.plist
+          (cd build && zip -qr FPSHUD.ipa Payload)
+          ls -lh build/FPSHUD.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FPSHUD-ipa
+          path: build/FPSHUD.ipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: warn
