@@ -1,4 +1,4 @@
-﻿name: FPSHUD
+﻿name: FishHUD
 options:
   bundleIdPrefix: com.wurezhwe
   # Floor stays at 16.0 so the IPA still installs on older devices; the Liquid
@@ -11,8 +11,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "2.0.0"
+    CURRENT_PROJECT_VERSION: "210"
     TARGETED_DEVICE_FAMILY: "1,2"
     CODE_SIGN_STYLE: Manual
     CODE_SIGNING_ALLOWED: NO
@@ -25,7 +25,7 @@ settings:
     SDKROOT: iphoneos
 
 targets:
-  FPSHUD:
+  FishHUD:
     type: application
     platform: iOS
     sources:
@@ -35,8 +35,8 @@ targets:
         embed: false
     settings:
       base:
-        PRODUCT_NAME: FPSHUD
-        PRODUCT_BUNDLE_IDENTIFIER: com.fishhud.fpshud
+        PRODUCT_NAME: FishHUD
+        PRODUCT_BUNDLE_IDENTIFIER: com.fishhud.hud
         INFOPLIST_FILE: ios-app/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO
@@ -44,9 +44,9 @@ targets:
         OTHER_LDFLAGS: "-lc++ -lz"
 
 schemes:
-  FPSHUD:
+  FishHUD:
     build:
       targets:
-        FPSHUD: all
+        FishHUD: all
     archive:
-      customArchiveName: FPSHUD
+      customArchiveName: FishHUD

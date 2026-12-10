@@ -56,8 +56,8 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild \
-            -project FPSHUD.xcodeproj \
-            -scheme FPSHUD \
+            -project FishHUD.xcodeproj \
+            -scheme FishHUD \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
@@ -71,22 +71,22 @@ jobs:
       - name: Package IPA
         run: |
           set -euo pipefail
-          APP_PATH="$(find build/DerivedData/Build/Products -name 'FPSHUD.app' -type d | head -n 1)"
-          test -d "$APP_PATH" || { echo "no FPSHUD.app"; find build -name '*.app' | head; exit 1; }
-          rm -rf build/Payload build/FPSHUD.ipa
+          APP_PATH="$(find build/DerivedData/Build/Products -name 'FishHUD.app' -type d | head -n 1)"
+          test -d "$APP_PATH" || { echo "no FishHUD.app"; find build -name '*.app' | head; exit 1; }
+          rm -rf build/Payload build/FishHUD.ipa
           mkdir -p build/Payload
-          cp -R "$APP_PATH" build/Payload/FPSHUD.app
-          rm -rf build/Payload/FPSHUD.app/_CodeSignature
-          rm -f build/Payload/FPSHUD.app/embedded.mobileprovision
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/Payload/FPSHUD.app/Info.plist
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/Payload/FPSHUD.app/Info.plist
-          (cd build && zip -qr FPSHUD.ipa Payload)
-          ls -lh build/FPSHUD.ipa
+          cp -R "$APP_PATH" build/Payload/FishHUD.app
+          rm -rf build/Payload/FishHUD.app/_CodeSignature
+          rm -f build/Payload/FishHUD.app/embedded.mobileprovision
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/Payload/FishHUD.app/Info.plist
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/Payload/FishHUD.app/Info.plist
+          (cd build && zip -qr FishHUD.ipa Payload)
+          ls -lh build/FishHUD.ipa
 
       - uses: actions/upload-artifact@v4
         with:
-          name: FPSHUD-ipa
-          path: build/FPSHUD.ipa
+          name: FishHUD-ipa
+          path: build/FishHUD.ipa
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
