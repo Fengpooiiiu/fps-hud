@@ -1,18 +1,13 @@
 import SwiftUI
+import UIKit
 
-/// Colour palette that responds to the light/dark appearance.
-///
-/// The previous version hard-coded a near-black gradient and white overlays and
-/// forced `.preferredColorScheme(.dark)`, so light mode was unreadable. Every
-/// colour is now either a semantic system colour or a dynamic one built with
-/// `UIColor { traitCollection in ... }`, which means the glass materials and
-/// text keep their contrast when the user switches appearance.
+/// 颜色随夜间/白天切换。夜间是图标那套近黑 + 淡网格 + 底部打光；
+/// 白天换成浅灰底、深色网格、打光减弱。
 struct Theme {
 
     // MARK: - Accent
 
-    /// Slightly different in light mode: the cyan used on black is too pale on
-    /// a white card, so light mode gets a deeper teal.
+    /// 青色。夜间亮一点，白天压深一档，白底上才看得清。
     static let accent = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(red: 0.369, green: 0.886, blue: 1.000, alpha: 1)
@@ -33,48 +28,31 @@ struct Theme {
 
     // MARK: - Surfaces
 
-    /// Page background. Deep indigo at night, a soft blue-grey page in daylight
-    /// so the frosted cards have something to sit on.
-    static let background = LinearGradient(
-        colors: [
-            Color(uiColor: UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 0.04, green: 0.05, blue: 0.08, alpha: 1)
-                    : UIColor(red: 0.93, green: 0.945, blue: 0.97, alpha: 1)
-            }),
-            Color(uiColor: UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 0.09, green: 0.11, blue: 0.16, alpha: 1)
-                    : UIColor(red: 0.86, green: 0.89, blue: 0.94, alpha: 1)
-            }),
-            Color(uiColor: UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 0.05, green: 0.06, blue: 0.10, alpha: 1)
-                    : UIColor(red: 0.95, green: 0.955, blue: 0.975, alpha: 1)
-            }),
-        ],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
-    )
-
-    /// Fill for inline text fields sitting *on* a glass card.
-    static let fieldBackground = Color(uiColor: UIColor { traits in
+    /// 页面底色：夜间取自图标里的近黑，白天一块浅灰。
+    static let background = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark
-            ? UIColor.white.withAlphaComponent(0.07)
-            : UIColor.black.withAlphaComponent(0.05)
+            ? UIColor(red: 0.027, green: 0.027, blue: 0.039, alpha: 1)
+            : UIColor(red: 0.945, green: 0.951, blue: 0.967, alpha: 1)
     })
 
-    /// Hairline used between rows.
-    static let separator = Color(uiColor: UIColor { traits in
+    /// 网格线。夜里白线，白天黑线。
+    static let gridColor = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.070)
+            : UIColor.black.withAlphaComponent(0.060)
+    })
+
+    /// 网格底部那层渐亮的光。夜里白光，白天压到几乎看不见。
+    static let gridGlow = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.085)
+            : UIColor.black.withAlphaComponent(0.025)
+    })
+
+    /// 玻璃卡上的细字。
+    static let hairline = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor.white.withAlphaComponent(0.10)
             : UIColor.black.withAlphaComponent(0.08)
-    })
-
-    /// Tint behind the accent-coloured chips (PIN box, play button).
-    static let accentWash = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.369, green: 0.886, blue: 1.0, alpha: 0.14)
-            : UIColor(red: 0.055, green: 0.494, blue: 0.678, alpha: 0.12)
     })
 }

@@ -30,6 +30,9 @@ final class AppModel: ObservableObject {
     @Published var lastMessage: String?
     @Published var lastScreenshot: URL?
 
+    /// 上一次启动从点下去到游戏起来的真实耗时，没启动过就是 nil。
+    @Published var lastLaunchSeconds: Double?
+
     /// Live view of the loopback VPN. Refreshed on launch, on return to the
     /// foreground, and by the "check again" button.
     @Published private(set) var vpn = NetworkStatus.VPNState.disconnected
@@ -381,6 +384,7 @@ final class AppModel: ObservableObject {
         Task {
             phase = .working(Self.fill(s(.phaseLaunching), app.name))
             pushHosts()
+            let startedAt = Date()
 
             // Snapshot the value types we need so the detached closure captures
             // no actor-isolated state.
@@ -403,6 +407,7 @@ final class AppModel: ObservableObject {
             case .success(let message):
                 phase = .ready
                 lastMessage = message
+                lastLaunchSeconds = Date().timeIntervalSince(startedAt)
                 LogCenter.shared.append("[app] \(message)")
             case .failure(let error):
                 phase = .failed(error.localizedDescription)

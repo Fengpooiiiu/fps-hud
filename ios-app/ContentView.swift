@@ -1,23 +1,23 @@
 import SwiftUI
-import Foundation
+import UIKit
 
-/// 一页搞定：连上 → 配对 → 选预设 → 启动游戏。
-/// 原来那套卡片、Probe、截图、日志面板、多语言全砍了，只剩启动这件事需要的。
+/// 一页：连上 → 配对 → 启动。只留启动要用的东西，外加一块设备铭牌。
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject private var pairing = PairingController.shared
-    @ObservedObject private var log = LogCenter.shared
     @Environment(\.scenePhase) private var scenePhase
 
-    /// 上次启动过的应用，记住它就不用每次再挑。
+    /// 记住上次带的游戏。
     @AppStorage("targetBundleId") private var targetBundleId: String = ""
     @AppStorage("targetName") private var targetName: String = ""
+    /// 夜间（黑底）默认；打开就是白天浅底。
+    @AppStorage("dayMode") private var dayMode: Bool = false
 
     @State private var showAppList = false
-    @State private var showAdvanced = false
     @State private var showGuide = false
+    @State private var showIntro = true
 
-    /// 和平精英。大多数情况靠名字也能认出来，这个 id 只是第一步的捷径。
+    /// 和平精英。名字也能认出来，这个 id 只是第一步的捷径。
     private let pubgBundle = "com.tencent.tmgp.pubgmhd"
 
     // MARK: - 目标应用
@@ -40,59 +40,100 @@ struct ContentView: View {
         return targetName.isEmpty ? "选一个游戏" : targetName
     }
 
+    private var isLaunching: Bool {
+        if case .working = model.phase { return true }
+        return false
+    }
+
+    private var failureText: String? {
+        if case let .failed(message) = model.phase { return message }
+        return nil
+    }
+
     // MARK: - 主体
 
     var body: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
+            MetricGrid().ignoresSafeArea()
 
-            ScrollView {
-                VStack(spacing: 14) {
-                    header
-                    statusRow
-                    launchCard
-                    presetCard
-                    advancedCard
-                    footer
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 18)
-                .frame(maxWidth: 620)
-                .frame(maxWidth: .infinity)
+            page.glassRoot()
+
+            if showIntro {
+                LaunchIntro()
+                    .transition(.opacity)
+                    .zIndex(2)
             }
         }
+        .preferredColorScheme(dayMode ? .light : .dark)
         .task {
             model.bootstrap()
             if model.isPaired { await model.refreshApps() }
+            // 动画大约一秒，留一点余量再淡出到主界面。
+            try? await Task.sleep(nanoseconds: 1_450_000_000)
+            withAnimation(.easeOut(duration: 0.45)) { showIntro = false }
         }
         .onChange(of: scenePhase) { phase in
-            // 从设置里配完对回来、或者从 VPN 切回来，都重新读一遍。
             if phase == .active { model.refreshVPN() }
+        }
+        .onChange(of: model.isPaired) { paired in
+            if paired { Haptics.success() }
         }
         .sheet(isPresented: $showAppList) { appListSheet }
         .sheet(isPresented: $showGuide) { guideSheet }
     }
 
+    private var page: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                header
+                statusRow
+                launchCard
+                plaque
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 18)
+            .frame(maxWidth: 620)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
     // MARK: - 头
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("帧率 HUD")
+                Text("FishHUD")
                     .font(.system(size: 24, weight: .bold, design: .rounded))
-                Text("用苹果自己的 Metal 面板看游戏帧率")
+                Text("带 Metal 面板启动游戏")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
-            Spacer()
+            Spacer(minLength: 8)
+
             Button {
+                Haptics.light()
+                withAnimation(.easeInOut(duration: 0.25)) { dayMode.toggle() }
+            } label: {
+                Image(systemName: dayMode ? "moon.stars.fill" : "sun.max.fill")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(dayMode ? .primary : Theme.accent)
+                    .frame(width: 38, height: 38)
+            }
+            .buttonStyle(.plain)
+            .glassCard(radius: 19)
+
+            Button {
+                Haptics.light()
                 showGuide = true
             } label: {
                 Image(systemName: "questionmark.circle")
-                    .font(.system(size: 20))
+                    .font(.system(size: 17))
                     .foregroundStyle(.secondary)
+                    .frame(width: 38, height: 38)
             }
             .buttonStyle(.plain)
+            .glassCard(radius: 19)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -101,8 +142,8 @@ struct ContentView: View {
 
     private var statusRow: some View {
         HStack(spacing: 10) {
-            // VPN：LocalDevVPN 不起，隧道就建不起来。
             Button {
+                Haptics.light()
                 if model.vpn.isConnected {
                     model.refreshVPN()
                 } else {
@@ -119,8 +160,8 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
 
-            // 配对：iOS 27 是在设置里点一下。
             Button {
+                Haptics.light()
                 if !model.isPaired && !pairing.running { model.startPairing() }
             } label: {
                 statusChip(
@@ -152,68 +193,89 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.primary.opacity(0.05))
-        )
+        .glassCard(radius: 16)
     }
 
     // MARK: - 启动
 
     private var launchCard: some View {
-        VStack(spacing: 10) {
-            Button {
-                if let t = target {
-                    model.launch(t)
-                } else {
-                    showAppList = true
-                }
-            } label: {
-                VStack(spacing: 5) {
-                    Text(target == nil ? "先选一个游戏" : "启动 \(targetTitle)")
-                        .font(.system(size: 19, weight: .semibold, design: .rounded))
-                    Text(target == nil
-                         ? "选好之后，每次从这里一键带 HUD 进游戏"
-                         : "带帧率面板启动，游戏会自己跳出来")
-                        .font(.system(size: 11.5))
-                        .opacity(0.8)
+        VStack(spacing: 12) {
+            Button(action: onLaunch) {
+                VStack(spacing: 6) {
+                    if isLaunching {
+                        Text(launchPhaseText)
+                            .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                            .tint(.white)
+                            .frame(width: 150)
+                    } else if failureText != nil {
+                        Text("重试")
+                            .font(.system(size: 19, weight: .semibold, design: .rounded))
+                        Text(failureText ?? "")
+                            .font(.system(size: 11))
+                            .opacity(0.82)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                    } else {
+                        Text(target == nil ? "先选一个游戏" : "启动 \(targetTitle)")
+                            .font(.system(size: 19, weight: .semibold, design: .rounded))
+                        Text(target == nil
+                             ? "选好之后，一键带面板进游戏"
+                             : "带 Metal 面板启动，游戏自己会跳出来")
+                            .font(.system(size: 11.5))
+                            .opacity(0.82)
+                    }
                 }
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 17)
                 .background(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(target == nil ? Color.gray.opacity(0.5) : Theme.accent)
+                        .fill(target == nil && !isLaunching ? Color.gray.opacity(0.45) : Theme.accent)
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressScaleStyle())
+            .disabled(isLaunching)
 
             HStack(spacing: 8) {
                 Button {
+                    Haptics.light()
                     showAppList = true
                 } label: {
                     smallButton("换一个游戏", systemImage: "square.grid.2x2")
                 }
+                .buttonStyle(.plain)
+
                 Button {
+                    Haptics.light()
                     Task { await model.refreshApps() }
                 } label: {
                     smallButton("刷新列表", systemImage: "arrow.clockwise")
                 }
+                .buttonStyle(.plain)
             }
 
-            if let message = model.lastMessage, !message.isEmpty {
+            if let seconds = model.lastLaunchSeconds {
+                Text(String(format: "上次启动 %.1fs", seconds))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if let message = model.lastMessage, !message.isEmpty, !isLaunching, failureText == nil {
                 Text(message)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .lineLimit(3)
+                    .lineLimit(2)
             }
         }
         .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
-        )
+        .glassCard(radius: 20)
+    }
+
+    private var launchPhaseText: String {
+        if case let .working(text) = model.phase { return text }
+        return "启动中…"
     }
 
     private func smallButton(_ title: String, systemImage: String) -> some View {
@@ -224,137 +286,51 @@ struct ContentView: View {
         .font(.system(size: 12, weight: .medium))
         .frame(maxWidth: .infinity)
         .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.15), lineWidth: 1)
-        )
+        .glassCard(radius: 12)
     }
 
-    // MARK: - 预设
-
-    private var presetCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("面板放哪")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-
-            HStack(spacing: 8) {
-                presetButton("右上·小", alignment: .topRight, scale: 0.22)
-                presetButton("右上·中", alignment: .topRight, scale: 0.35)
-                presetButton("左上·小", alignment: .topLeft, scale: 0.22)
-            }
-
-            Text("默认只用「FPS + 帧间隔 + GPU 时间」，字小、不挡准星。")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
+    private func onLaunch() {
+        if isLaunching { return }
+        Haptics.medium()
+        if let t = target {
+            model.launch(t)
+        } else {
+            showAppList = true
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
-        )
     }
 
-    private func presetButton(_ title: String, alignment: MetalHUD.Alignment, scale: Double) -> some View {
-        let selected = model.hud.alignment == alignment && abs(model.hud.scale - scale) < 0.005
-        return Button {
-            model.hud.alignment = alignment
-            model.hud.scale = scale
-            model.hud.layout = .fps
-        } label: {
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(selected ? Theme.accent.opacity(0.9) : Color.primary.opacity(0.06))
-                )
-                .foregroundStyle(selected ? .white : .primary)
-        }
-        .buttonStyle(.plain)
-    }
+    // MARK: - 铭牌
 
-    // MARK: - 细调
+    private var plaque: some View {
+        let items: [(String, String)] = [
+            ("设备", DeviceInfo.modelName),
+            ("系统", "iPadOS \(DeviceInfo.systemVersion)"),
+            ("架构", DeviceInfo.arch),
+            ("内核", "Darwin \(DeviceInfo.darwin)"),
+            ("软件", "FishHUD \(DeviceInfo.appVersion)"),
+            ("屏幕", DeviceInfo.screenResolution),
+        ]
 
-    private var advancedCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) { showAdvanced.toggle() }
-            } label: {
-                HStack {
-                    Text("细调")
-                        .font(.system(size: 12, weight: .semibold))
-                    Spacer()
-                    Image(systemName: showAdvanced ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-
-            if showAdvanced {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("大小")
-                            .font(.system(size: 12))
-                        Slider(value: $model.hud.scale, in: 0.1...1.0)
-                        Text(String(format: "%.2f", model.hud.scale))
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    HStack {
-                        Text("位置")
-                            .font(.system(size: 12))
-                        Spacer()
-                        Picker("位置", selection: $model.hud.alignment) {
-                            ForEach(MetalHUD.Alignment.allCases) { item in
-                                Text(item.rawValue).tag(item)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                    }
-
-                    HStack {
-                        Text("显示内容")
-                            .font(.system(size: 12))
-                        Spacer()
-                        Picker("显示内容", selection: $model.hud.layout) {
-                            ForEach(MetalHUD.Layout.allCases) { item in
-                                Text(item.rawValue).tag(item)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                    }
-
-                    Text("别人看不懂的项就别开了，面板越小越不碍事。")
-                        .font(.system(size: 10.5))
+        return LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3),
+            alignment: .leading,
+            spacing: 14
+        ) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.0)
+                        .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary)
+                    Text(item.1)
+                        .font(.system(size: 12.5))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
                 }
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
-        )
-    }
-
-    // MARK: - 尾巴
-
-    private var footer: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(Array(log.lines.suffix(2).enumerated()), id: \.offset) { _, line in
-                Text(line)
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(radius: 18)
     }
 
     // MARK: - 选应用
@@ -364,6 +340,7 @@ struct ContentView: View {
             List {
                 ForEach(model.filteredApps.prefix(80)) { app in
                     Button {
+                        Haptics.light()
                         targetBundleId = app.bundleId
                         targetName = app.name
                         showAppList = false
@@ -400,7 +377,7 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 新手引导
+    // MARK: - 引导
 
     private var guideSheet: some View {
         NavigationStack {
@@ -410,7 +387,7 @@ struct ContentView: View {
                     step(2, "连上回环 VPN", "装 LocalDevVPN，打开点连接。它只转发本机端口，数据不出设备。")
                     step(3, "配对", "点上面「未配对」那张卡，然后去 设置 → 隐私与安全性 → 开发者模式 → 与 MetalHUD 配对，把 App 里的 6 位 PIN 填进去。")
                     step(4, "启动", "回到这一页，点「启动 和平精英」，面板会跟着游戏一起出来。")
-                    Text("面板是苹果 Metal 运行时自己画的，报的是画面实际呈现的帧率，不是我们估出来的。")
+                    Text("面板是苹果 Metal 运行时自己画的，报的是画面实际呈现的帧率，不是估出来的。")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
@@ -442,5 +419,15 @@ struct ContentView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+}
+
+/// 按下去缩一点，手感。
+struct PressScaleStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.92 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
