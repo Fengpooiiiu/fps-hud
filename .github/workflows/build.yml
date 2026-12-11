@@ -15,7 +15,7 @@ env:
 jobs:
   build:
     name: Rust + Xcode -> unsigned IPA
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 60
 
     steps:
@@ -26,6 +26,20 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks | grep -i iphoneos || true
           swift --version || true
+
+
+      - name: Pick Xcode 26 if the image has it
+        run: |
+          ls /Applications | grep -i '^Xcode' || true
+          CANDIDATE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | head -1 || true)
+          [ -n "$CANDIDATE" ] || CANDIDATE=$(ls -d /Applications/Xcode-26*.app 2>/dev/null | head -1 || true)
+          if [ -n "$CANDIDATE" ]; then
+            sudo xcode-select -s "$CANDIDATE"
+            echo "selected $CANDIDATE"
+          else
+            echo "NO_XCODE_26_FOUND"
+          fi
+          xcodebuild -version
 
       - name: Cache cargo
         uses: actions/cache@v4
