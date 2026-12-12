@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import NetworkExtension
 
 /// 隧道里跑的极简 TCP 转发。
@@ -218,7 +219,7 @@ private final class Connection {
             }
         }
         guard result == 0 else {
-            close(fd)
+            Darwin.close(fd)
             finish()
             return
         }
@@ -278,12 +279,12 @@ private final class Connection {
         // 对端读完了：发 FIN，等对方也 FIN 回来再清状态。
         relay?.send(self, payload: Data(), flags: 0x11)
         state = .closing
-        if socketFD >= 0 { close(socketFD); socketFD = -1 }
+        if socketFD >= 0 { Darwin.close(socketFD); socketFD = -1 }
     }
 
     func close() {
         closed = true
-        if socketFD >= 0 { close(socketFD); socketFD = -1 }
+        if socketFD >= 0 { Darwin.close(socketFD); socketFD = -1 }
         state = .closed
         isFinished = true
     }
@@ -348,10 +349,12 @@ private struct TCPHeader {
 private extension Data {
     mutating func appendIPv4Header(source: UInt32, destination: UInt32,
                                    protocolNumber: UInt8, payloadLength: UInt16) {
-        var header = Data()
+        var header: [UInt8] = []
         header.append(0x45)                                   // version 4, IHL 5
-        header.append(0x00)                                   // DSCP/ECN
-        header.append(UInt16(20 + Int(payloadLength)).bigEndianBytes)
+        header.append(0x00)                                   // DSCP / ECN
+        let total = UInt16(20 + Int(payloadLength))
+        header.append(UInt8(total >> 8))
+        header.append(UInt8(total & 0xFF))
         header.append(contentsOf: [0x00, 0x00])               // identification
         header.append(contentsOf: [0x00, 0x00])               // flags + fragment
         header.append(64)                                     // TTL
@@ -360,15 +363,16 @@ private extension Data {
         header.append(contentsOf: source.bigEndianBytes)
         header.append(contentsOf: destination.bigEndianBytes)
 
-        let checksum = header.ipChecksum()
-        header.replaceSubrange(10 ..< 12, with: checksum.bigEndianBytes)
-        append(header)
+        let checksum = Data(header).ipChecksum()
+        header[10] = UInt8(checksum >> 8)
+        header[11] = UInt8(checksum & 0xFF)
+        append(contentsOf: header)
     }
 
     mutating func appendTCP(sourcePort: UInt16, destinationPort: UInt16,
                             sequence: UInt32, acknowledgment: UInt32,
                             flags: UInt8, window: UInt16, payload: Data = Data()) {
-        var header = Data()
+        var header: [UInt8] = []
         header.append(contentsOf: sourcePort.bigEndianBytes)
         header.append(contentsOf: destinationPort.bigEndianBytes)
         header.append(contentsOf: sequence.bigEndianBytes)
@@ -378,8 +382,8 @@ private extension Data {
         header.append(contentsOf: window.bigEndianBytes)
         header.append(contentsOf: [0x00, 0x00])               // checksum 占位
         header.append(contentsOf: [0x00, 0x00])               // urgent pointer
-        header.append(payload)
-        append(header)
+        append(contentsOf: header)
+        append(payload)
     }
 
     func ipChecksum() -> UInt16 {
@@ -390,6 +394,7 @@ private extension Data {
             sum &+= UInt32(bytes[index]) << 8 | UInt32(bytes[index + 1])
             index += 2
         }
+        if index < bytes.count { sum &+= UInt32(bytes[index]) << 8 }
         while sum > 0xFFFF { sum = (sum & 0xFFFF) + (sum >> 16) }
         return ~UInt16(sum)
     }
@@ -403,16 +408,17 @@ private extension Data {
         sum &+= 6                                             // 协议号
         sum &+= UInt32(tcpLength)
 
-        var bytes = [UInt8](self[tcpOffset ..< tcpOffset + tcpLength])
-        bytes[16] = 0
-        bytes[17] = 0
+        let all = [UInt8](self)
+        var segment = Array(all[tcpOffset ..< tcpOffset + tcpLength])
+        segment[16] = 0
+        segment[17] = 0
 
         var index = 0
-        while index + 1 < bytes.count {
-            sum &+= UInt32(bytes[index]) << 8 | UInt32(bytes[index + 1])
+        while index + 1 < segment.count {
+            sum &+= UInt32(segment[index]) << 8 | UInt32(segment[index + 1])
             index += 2
         }
-        if index < bytes.count { sum &+= UInt32(bytes[index]) << 8 }
+        if index < segment.count { sum &+= UInt32(segment[index]) << 8 }
         while sum > 0xFFFF { sum = (sum & 0xFFFF) + (sum >> 16) }
         return ~UInt16(sum)
     }

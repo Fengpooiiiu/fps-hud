@@ -1,4 +1,4 @@
-﻿name: FishHUD
+name: FishHUD
 options:
   bundleIdPrefix: com.wurezhwe
   # Floor stays at 16.0 so the IPA still installs on older devices; the Liquid
@@ -12,7 +12,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "2.4.0"
-    CURRENT_PROJECT_VERSION: "250"
+    CURRENT_PROJECT_VERSION: "251"
     TARGETED_DEVICE_FAMILY: "1,2"
     CODE_SIGN_STYLE: Manual
     CODE_SIGNING_ALLOWED: NO
