@@ -90,6 +90,7 @@ struct ContentView: View {
                 statusRow
                 launchCard
                 plaque
+                TunnelProbeCard()
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 18)

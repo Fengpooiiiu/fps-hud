@@ -11,8 +11,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "2.1.0"
-    CURRENT_PROJECT_VERSION: "220"
+    MARKETING_VERSION: "2.2.0"
+    CURRENT_PROJECT_VERSION: "230"
     TARGETED_DEVICE_FAMILY: "1,2"
     CODE_SIGN_STYLE: Manual
     CODE_SIGNING_ALLOWED: NO
@@ -25,6 +25,24 @@ settings:
     SDKROOT: iphoneos
 
 targets:
+  FishHUDTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: tunnel
+    settings:
+      base:
+        PRODUCT_NAME: FishHUDTunnel
+        PRODUCT_BUNDLE_IDENTIFIER: com.fishhud.hud.tunnel
+        INFOPLIST_FILE: tunnel/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        SWIFT_OPTIMIZATION_LEVEL: "-O"
+
   FishHUD:
     type: application
     platform: iOS
@@ -33,6 +51,8 @@ targets:
     dependencies:
       - framework: MetalHUDFFI.xcframework
         embed: false
+      - target: FishHUDTunnel
+        embed: true
     settings:
       base:
         PRODUCT_NAME: FishHUD
@@ -48,5 +68,6 @@ schemes:
     build:
       targets:
         FishHUD: all
+        FishHUDTunnel: all
     archive:
       customArchiveName: FishHUD

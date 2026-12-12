@@ -1,0 +1,163 @@
+import Foundation
+import NetworkExtension
+import SwiftUI
+
+/// 隧道测试：只在设备上建一条空的 Packet Tunnel，验证签名和权限。
+///
+/// 这一步跟启动游戏无关，也不会改任何路由以外的设置。它的唯一作用是回答
+/// 一个问题：这个描述文件签出来的包，能不能真的开起 Network Extension。
+@MainActor
+final class TunnelProbe: ObservableObject {
+
+    static let shared = TunnelProbe()
+
+    enum Phase: Equatable {
+        case idle
+        case preparing
+        case running
+        case failed(String)
+    }
+
+    /// 扩展的 bundle id。主 App 是 com.fishhud.hud，所以扩展是它加后缀。
+    static let providerBundleId = "com.fishhud.hud.tunnel"
+
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var detail: String = "还没试过"
+    @Published private(set) var statusLine: String = "—"
+
+    private var manager: NETunnelProviderManager?
+
+    private func findOrMakeManager() async throws -> NETunnelProviderManager {
+        if let manager { return manager }
+
+        let saved = try await NETunnelProviderManager.loadAllFromPreferences()
+        if let hit = saved.first(where: { candidate in
+            (candidate.protocolConfiguration as? NETunnelProviderProtocol)?
+                .providerBundleIdentifier == Self.providerBundleId
+        }) {
+            manager = hit
+            return hit
+        }
+
+        let fresh = NETunnelProviderManager()
+        let proto = NETunnelProviderProtocol()
+        proto.providerBundleIdentifier = Self.providerBundleId
+        proto.serverAddress = "10.7.0.1"
+        fresh.protocolConfiguration = proto
+        fresh.localizedDescription = "FishHUD 隧道测试"
+        fresh.isEnabled = true
+        try await fresh.saveToPreferences()
+        try await fresh.loadFromPreferences()
+        manager = fresh
+        return fresh
+    }
+
+    func start() async {
+        phase = .preparing
+        detail = "正在写入 VPN 配置"
+
+        do {
+            let mgr = try await findOrMakeManager()
+            mgr.isEnabled = true
+            try await mgr.saveToPreferences()
+            try await mgr.loadFromPreferences()
+
+            guard let proto = mgr.protocolConfiguration as? NETunnelProviderProtocol else {
+                phase = .failed("配置类型不对")
+                detail = "读出来的配置不是 Packet Tunnel"
+                return
+            }
+
+            detail = "扩展：\(proto.providerBundleIdentifier ?? "—")"
+            try mgr.connection.startVPNTunnel()
+            phase = .running
+            statusLine = "已请求启动，看系统有没有弹 VPN 提示"
+        } catch {
+            let text = String(describing: error)
+            phase = .failed(text)
+            detail = text
+            statusLine = "起不来"
+        }
+    }
+
+    func stop() {
+        manager?.connection.stopVPNTunnel()
+        phase = .idle
+        detail = "已停止"
+        statusLine = "—"
+    }
+}
+
+/// 界面上的那一张小卡。放最底下，用来做一次性的验证。
+struct TunnelProbeCard: View {
+    @ObservedObject private var probe = TunnelProbe.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.accent)
+                Text("隧道测试")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 6)
+                Text(stateLabel)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(stateColor)
+            }
+
+            Text("只建一条空隧道，不转发流量、不启动游戏。用来确认这张描述文件签出来的扩展能不能跑起来。")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text(probe.detail)
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .truncationMode(.middle)
+
+            Button {
+                Haptics.light()
+                Task {
+                    if probe.phase == .running {
+                        probe.stop()
+                    } else {
+                        await probe.start()
+                    }
+                }
+            } label: {
+                Text(probe.phase == .running ? "停止隧道" : "启动测试隧道")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+            }
+            .buttonStyle(.plain)
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(Theme.accent.opacity(0.16))
+            )
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(radius: 18)
+    }
+
+    private var stateLabel: String {
+        switch probe.phase {
+        case .idle: return "未启动"
+        case .preparing: return "准备中"
+        case .running: return "已启动"
+        case .failed: return "失败"
+        }
+    }
+
+    private var stateColor: Color {
+        switch probe.phase {
+        case .idle: return .secondary
+        case .preparing: return Theme.accent
+        case .running: return .green
+        case .failed: return .red
+        }
+    }
+}

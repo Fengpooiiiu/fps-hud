@@ -27,20 +27,6 @@ jobs:
           xcodebuild -showsdks | grep -i iphoneos || true
           swift --version || true
 
-
-      - name: Pick Xcode 26 if the image has it
-        run: |
-          ls /Applications | grep -i '^Xcode' || true
-          CANDIDATE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | head -1 || true)
-          [ -n "$CANDIDATE" ] || CANDIDATE=$(ls -d /Applications/Xcode-26*.app 2>/dev/null | head -1 || true)
-          if [ -n "$CANDIDATE" ]; then
-            sudo xcode-select -s "$CANDIDATE"
-            echo "selected $CANDIDATE"
-          else
-            echo "NO_XCODE_26_FOUND"
-          fi
-          xcodebuild -version
-
       - name: Cache cargo
         uses: actions/cache@v4
         with:
