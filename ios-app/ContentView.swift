@@ -69,6 +69,7 @@ struct ContentView: View {
         .task {
             model.bootstrap()
             if model.isPaired { await model.refreshApps() }
+            await handlePendingLaunchIfNeeded()
             // 动画大约一秒，留一点余量再淡出到主界面。
             try? await Task.sleep(nanoseconds: 1_450_000_000)
             withAnimation(.easeOut(duration: 0.45)) { showIntro = false }
@@ -89,6 +90,7 @@ struct ContentView: View {
                 header
                 statusRow
                 launchCard
+                LaunchHistoryCard()
                 plaque
                 TunnelProbeCard()
             }
@@ -298,6 +300,23 @@ struct ContentView: View {
         } else {
             showAppList = true
         }
+    }
+
+    /// 快捷指令 / Siri 拉起来之后的接续：等列表拿到再点这一下。
+    private func handlePendingLaunchIfNeeded() async {
+        let defaults = UserDefaults.standard
+        guard let payload = defaults.dictionary(forKey: "pendingLaunchRequest") else { return }
+        defaults.removeObject(forKey: "pendingLaunchRequest")
+
+        // 指令里带了名字就切过去，没带就用上次选中的那个。
+        if let requested = payload["name"] as? String, !requested.isEmpty,
+           let hit = model.apps.first(where: { $0.name.contains(requested) }) {
+            targetBundleId = hit.bundleId
+            targetName = hit.name
+        }
+        // 等界面把状态画出来，再触发，否则按钮还压在选择态上。
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        onLaunch()
     }
 
     // MARK: - 铭牌

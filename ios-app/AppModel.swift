@@ -407,7 +407,9 @@ final class AppModel: ObservableObject {
             case .success(let message):
                 phase = .ready
                 lastMessage = message
-                lastLaunchSeconds = Date().timeIntervalSince(startedAt)
+                let elapsed = Date().timeIntervalSince(startedAt)
+                lastLaunchSeconds = elapsed
+                LaunchHistoryStore.shared.record(name: app.name, seconds: elapsed)
                 LogCenter.shared.append("[app] \(message)")
             case .failure(let error):
                 phase = .failed(error.localizedDescription)
