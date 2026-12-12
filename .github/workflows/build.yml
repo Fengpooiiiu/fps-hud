@@ -122,3 +122,26 @@ jobs:
             --notes "workflow build ${{ github.run_number }}" \
             --latest || true
           gh release view "$TAG" --json assets -q '.assets[].name'
+
+      - name: Publish IPA chunks on dist branch
+        if: success()
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import base64, os
+          data = base64.b64encode(open('build/FishHUD.ipa','rb').read()).decode()
+          os.makedirs('dist', exist_ok=True)
+          for f in os.listdir('dist'):
+              os.remove(os.path.join('dist', f))
+          n = 0
+          for i in range(0, len(data), 600000):
+              open('dist/fishhud.part%02d.b64' % n, 'w').write(data[i:i+600000])
+              n += 1
+          open('dist/parts.txt', 'w').write(str(n))
+          print('chunks', n)
+          EOF
+          git config user.email "bot@fishhud.local"
+          git config user.name "FishHUD Bot"
+          git add -f dist
+          git commit -m "ipa chunks for build ${{ github.run_number }}"
+          git push -f origin HEAD:dist
