@@ -74,6 +74,31 @@ final class TunnelProbe: ObservableObject {
         }
     }
 
+    /// 第一阶段用：只问一句 ping，看扩展活没活。
+    func ping() async -> String {
+        await send("ping")
+    }
+
+    private func send(_ text: String) async -> String {
+        guard let manager,
+              let session = manager.connection as? NETunnelProviderSession else {
+            return "隧道会话不可用"
+        }
+        return await withCheckedContinuation { continuation in
+            do {
+                try session.sendProviderMessage(Data(text.utf8)) { reply in
+                    guard let reply, !reply.isEmpty else {
+                        continuation.resume(returning: "扩展没回话")
+                        return
+                    }
+                    continuation.resume(returning: String(decoding: reply, as: UTF8.self))
+                }
+            } catch {
+                continuation.resume(returning: "发送失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
     func start() async {
         phase = .preparing
         detail = "正在写入 VPN 配置"
@@ -140,15 +165,27 @@ struct TunnelProbeCard: View {
                 .truncationMode(.middle)
 
             if probe.phase == .running {
-                Button {
-                    Task {
-                        let raw = await probe.fetchDiagnostics()
-                        probe.diagnosticsText = raw
+                HStack(spacing: 14) {
+                    Button {
+                        Task {
+                            let raw = await probe.ping()
+                            probe.diagnosticsText = "ping → \(raw)"
+                        }
+                    } label: {
+                        Text("测扩展是否活着")
                     }
-                } label: {
-                    Text("读取隧道诊断")
+                    .buttonStyle(.plain)
+
+                    Button {
+                        Task {
+                            let raw = await probe.fetchDiagnostics()
+                            probe.diagnosticsText = raw
+                        }
+                    } label: {
+                        Text("读取隧道诊断")
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
 
                 if let diagnosticsText = probe.diagnosticsText {
                     Text(diagnosticsText)

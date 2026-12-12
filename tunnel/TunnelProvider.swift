@@ -39,13 +39,17 @@ final class TunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    /// App 侧问诊断：收了多少包、看到几个 SYN、连本机成没成。
+    /// 第一阶段只做一件事：不管收到什么，先回一个固定 JSON。
+    /// 能回，说明扩展活着、消息通道通；回不了，问题就在扩展加载或签名。
+    /// 带 "stats" 的才回统计。
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
-        guard let relay else {
-            completionHandler?(Data("{\"error\":\"relay not started\"}".utf8))
+        let text = String(decoding: messageData, as: UTF8.self)
+        if text == "stats", let relay {
+            completionHandler?(relay.diagnostics())
             return
         }
-        completionHandler?(relay.diagnostics())
+        let alive = #"{"status":"ok","message":"provider_alive"}"#
+        completionHandler?(Data(alive.utf8))
     }
 
     override func stopTunnel(

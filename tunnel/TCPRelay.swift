@@ -27,6 +27,8 @@ final class TCPRelay {
 
     // 诊断计数：App 侧通过 handleAppMessage 读走，用来看卡在哪一步。
     private var statPackets = 0
+    /// packetFlow 收到的原始包数，不做任何过滤；收包验证只看这个。
+    private var statPacketsRaw = 0
     private var statSyn = 0
     private var statConnectOK = 0
     private var statConnectFail = 0
@@ -49,7 +51,10 @@ final class TCPRelay {
         flow.readPackets { [weak self] packets, _ in
             guard let self else { return }
             for packet in packets {
-                self.queue.async { self.handle(packet: packet) }
+                self.queue.async {
+                    self.statPacketsRaw += 1
+                    self.handle(packet: packet)
+                }
             }
             self.readLoop()
         }
@@ -67,6 +72,7 @@ final class TCPRelay {
     func diagnostics() -> Data {
         let payload: [String: Any] = [
             "packets": statPackets,
+            "packetsRaw": statPacketsRaw,
             "syn": statSyn,
             "connectOK": statConnectOK,
             "connectFail": statConnectFail,
