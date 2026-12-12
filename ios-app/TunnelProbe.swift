@@ -63,7 +63,7 @@ final class TunnelProbe: ObservableObject {
             do {
                 try session.sendProviderMessage(Data("stats".utf8)) { reply in
                     guard let reply, !reply.isEmpty else {
-                        continuation.resume(returning: "扩展没有回话")
+                        continuation.resume(returning: "扩展没回话。先把隧道停掉、再点启动，然后重新读一次；如果还是没有，多半是旧的扩展进程还占着这条 VPN 配置。")
                         return
                     }
                     continuation.resume(returning: String(decoding: reply, as: UTF8.self))

@@ -103,7 +103,9 @@ final class TCPRelay {
         statPackets += 1
         guard let frame = IPv4Packet(data: packet), frame.protocolNumber == 6 else { return }
         guard let tcp = TCPHeader(bytes: packet, offset: Int(frame.headerLength)) else { return }
-        guard frame.destination == gatewayAddress || frame.destination == localAddress else { return }
+        // 整个 10.7.0.0/24 都算我们的：App 先拨 10.7.0.1，失败会退到 .2 / .3，
+        // 而这些地址在 iOS 看来有些会被当成隧道端点，不一定都能进 packetFlow。
+        guard (frame.destination & 0xFFFFFF00) == 0x0A070000 else { return }
 
         let key = "\(frame.source):\(tcp.sourcePort):\(tcp.destinationPort)"
 
