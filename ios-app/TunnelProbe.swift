@@ -24,6 +24,7 @@ final class TunnelProbe: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var detail: String = "还没试过"
     @Published private(set) var statusLine: String = "—"
+    @Published var diagnosticsText: String?
 
     private var manager: NETunnelProviderManager?
 
@@ -50,6 +51,27 @@ final class TunnelProbe: ObservableObject {
         try await fresh.loadFromPreferences()
         manager = fresh
         return fresh
+    }
+
+    /// 问扩展要一份转发计数。卡在哪一步，看这里比猜快。
+    func fetchDiagnostics() async -> String {
+        guard let manager,
+              let session = manager.connection as? NETunnelProviderSession else {
+            return "隧道会话不可用"
+        }
+        return await withCheckedContinuation { continuation in
+            do {
+                try session.sendProviderMessage(Data("stats".utf8)) { reply in
+                    guard let reply, !reply.isEmpty else {
+                        continuation.resume(returning: "扩展没有回话")
+                        return
+                    }
+                    continuation.resume(returning: String(decoding: reply, as: UTF8.self))
+                }
+            } catch {
+                continuation.resume(returning: "发送失败：\(error.localizedDescription)")
+            }
+        }
     }
 
     func start() async {
@@ -112,6 +134,26 @@ struct TunnelProbeCard: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             Text(probe.detail)
+
+            if probe.phase == .running {
+                Button {
+                    Task {
+                        let raw = await probe.fetchDiagnostics()
+                        probe.diagnosticsText = raw
+                    }
+                } label: {
+                    Text("读取隧道诊断")
+                }
+                .buttonStyle(.plain)
+
+                if let diagnosticsText = probe.diagnosticsText {
+                    Text(diagnosticsText)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(6)
+                        .textSelection(.enabled)
+                }
+            }
                 .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)

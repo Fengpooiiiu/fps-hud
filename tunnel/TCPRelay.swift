@@ -25,6 +25,16 @@ final class TCPRelay {
     private let flow: NEPacketTunnelFlow
     private var connections: [String: Connection] = [:]
 
+    // 诊断计数：App 侧通过 handleAppMessage 读走，用来看卡在哪一步。
+    private var statPackets = 0
+    private var statSyn = 0
+    private var statConnectOK = 0
+    private var statConnectFail = 0
+    private var statToLocal = 0
+    private var statFromLocal = 0
+    private var lastError = "—"
+    private var lastTarget = "—"
+
     init(flow: NEPacketTunnelFlow) {
         self.flow = flow
     }
@@ -54,7 +64,43 @@ final class TCPRelay {
 
     // MARK: - 收包
 
+    func diagnostics() -> Data {
+        let payload: [String: Any] = [
+            "packets": statPackets,
+            "syn": statSyn,
+            "connectOK": statConnectOK,
+            "connectFail": statConnectFail,
+            "toLocal": statToLocal,
+            "fromLocal": statFromLocal,
+            "connections": connections.count,
+            "lastError": lastError,
+            "lastTarget": lastTarget
+        ]
+        return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+    }
+
+    fileprivate func noteConnectSucceeded(_ target: String) {
+        statConnectOK += 1
+        lastTarget = target
+        lastError = "—"
+    }
+
+    fileprivate func noteConnectFailed(_ target: String, _ error: String) {
+        statConnectFail += 1
+        lastTarget = target
+        lastError = error
+    }
+
+    fileprivate func note(_ kind: String) {
+        switch kind {
+        case "toLocal": statToLocal += 1
+        case "fromLocal": statFromLocal += 1
+        default: break
+        }
+    }
+
     private func handle(packet: Data) {
+        statPackets += 1
         guard let frame = IPv4Packet(data: packet), frame.protocolNumber == 6 else { return }
         guard let tcp = TCPHeader(bytes: packet, offset: Int(frame.headerLength)) else { return }
         guard frame.destination == gatewayAddress || frame.destination == localAddress else { return }
@@ -67,6 +113,7 @@ final class TCPRelay {
         }
 
         if tcp.isSyn && !tcp.isAck {
+            statSyn += 1
             if let existing = connections.removeValue(forKey: key) { existing.close() }
             let connection = Connection(
                 relay: self,
@@ -219,12 +266,17 @@ private final class Connection {
             }
         }
         guard result == 0 else {
+            let code = errno
             Darwin.close(fd)
+            relay?.noteConnectFailed("127.0.0.1:\(servicePort)", String(cString: strerror(code)))
+            // 连不上就直接回 RST，让 App 立刻失败，不必等满超时。
+            relay?.send(self, payload: Data(), flags: 0x14)
             finish()
             return
         }
 
         socketFD = fd
+        relay?.noteConnectSucceeded("127.0.0.1:\(servicePort)")
         readFromLocal(fd)
     }
 
@@ -250,6 +302,7 @@ private final class Connection {
                     }
                 }
             }
+            relay?.note("toLocal")
             relay?.send(self, payload: Data(), flags: 0x10) // 纯 ACK
         }
         if tcp.isFin {
@@ -272,6 +325,7 @@ private final class Connection {
             while offset < n {
                 let chunk = min(1_200, n - offset)
                 let data = Data(bytes: buffer + offset, count: chunk)
+                relay?.note("fromLocal")
                 relay?.send(self, payload: data, flags: 0x18) // PSH + ACK
                 offset += chunk
             }

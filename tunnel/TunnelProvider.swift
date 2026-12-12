@@ -39,6 +39,15 @@ final class TunnelProvider: NEPacketTunnelProvider {
         }
     }
 
+    /// App 侧问诊断：收了多少包、看到几个 SYN、连本机成没成。
+    override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
+        guard let relay else {
+            completionHandler?(Data("{\"error\":\"relay not started\"}".utf8))
+            return
+        }
+        completionHandler?(relay.diagnostics())
+    }
+
     override func stopTunnel(
         with reason: NEProviderStopReason,
         completionHandler: @escaping () -> Void
