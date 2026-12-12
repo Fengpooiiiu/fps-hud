@@ -2,7 +2,7 @@ import Foundation
 import NetworkExtension
 import SwiftUI
 
-/// 隧道测试：只在设备上建一条空的 Packet Tunnel，验证签名和权限。
+/// 内嵌隧道：把发往 10.7.0.1 的连接转到本机 RSD，替掉 LocalDevVPN。
 ///
 /// 这一步跟启动游戏无关，也不会改任何路由以外的设置。它的唯一作用是回答
 /// 一个问题：这个描述文件签出来的包，能不能真的开起 Network Extension。
@@ -44,7 +44,7 @@ final class TunnelProbe: ObservableObject {
         proto.providerBundleIdentifier = Self.providerBundleId
         proto.serverAddress = "10.7.0.1"
         fresh.protocolConfiguration = proto
-        fresh.localizedDescription = "FishHUD 隧道测试"
+        fresh.localizedDescription = "FishHUD 内嵌隧道"
         fresh.isEnabled = true
         try await fresh.saveToPreferences()
         try await fresh.loadFromPreferences()
@@ -98,7 +98,7 @@ struct TunnelProbeCard: View {
                 Image(systemName: "point.3.connected.trianglepath.dotted")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Theme.accent)
-                Text("隧道测试")
+                Text("内嵌隧道")
                     .font(.system(size: 13, weight: .semibold))
                 Spacer(minLength: 6)
                 Text(stateLabel)
@@ -106,7 +106,7 @@ struct TunnelProbeCard: View {
                     .foregroundStyle(stateColor)
             }
 
-            Text("只建一条空隧道，不转发流量、不启动游戏。用来确认这张描述文件签出来的扩展能不能跑起来。")
+            Text("启动之后 App 直接连 10.7.0.1，不用再手动开 LocalDevVPN。它转发的是本机 RSD 那一条，别的流量不碰。")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -127,7 +127,7 @@ struct TunnelProbeCard: View {
                     }
                 }
             } label: {
-                Text(probe.phase == .running ? "停止隧道" : "启动测试隧道")
+                Text(probe.phase == .running ? "停止隧道" : "启动内嵌隧道")
                     .font(.system(size: 13, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 9)

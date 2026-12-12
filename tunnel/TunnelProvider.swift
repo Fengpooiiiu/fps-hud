@@ -1,12 +1,13 @@
 import Foundation
 import NetworkExtension
 
-/// 最小隧道，只用来验证签名之后这条 Packet Tunnel 能不能真的建起来。
+/// 内嵌隧道：把 10.7.0.0/24 收进来，再在扩展里把发往 10.7.0.1 的 TCP
+/// 连接转到本机回环，替掉原来要手动打开的 LocalDevVPN。
 ///
-/// 它不转发任何流量，也不碰 RSD：只把 10.7.0.0/24 指进隧道，
-/// 其余流量照旧走 Wi-Fi。起得来，就说明扩展 target 签上了、
-/// Network Extension 权限真的生效；起不来，问题在签名，不在代码。
+/// 起不来的话，界面上的「打开 LocalDevVPN」还在，可以退回老路。
 final class TunnelProvider: NEPacketTunnelProvider {
+
+    private var relay: TCPRelay?
 
     override func startTunnel(
         options: [String: NSObject]?,
@@ -18,15 +19,23 @@ final class TunnelProvider: NEPacketTunnelProvider {
             addresses: ["10.7.0.2"],
             subnetMasks: ["255.255.255.0"]
         )
-        // 只接管 10.7.0.0/24，和 LocalDevVPN 的做法一致；别的流量不碰。
+        // 只接管 10.7.0.0/24：RSD 的转发走这里，其他流量照旧。
         ipv4.includedRoutes = [
             NEIPv4Route(destinationAddress: "10.7.0.0", subnetMask: "255.255.255.0")
         ]
         settings.ipv4Settings = ipv4
         settings.mtu = 1400
 
-        setTunnelNetworkSettings(settings) { error in
-            completionHandler(error)
+        setTunnelNetworkSettings(settings) { [weak self] error in
+            guard let self else { return }
+            guard error == nil else {
+                completionHandler(error)
+                return
+            }
+            let relay = TCPRelay(flow: self.packetFlow)
+            self.relay = relay
+            relay.start()
+            completionHandler(nil)
         }
     }
 
@@ -34,6 +43,8 @@ final class TunnelProvider: NEPacketTunnelProvider {
         with reason: NEProviderStopReason,
         completionHandler: @escaping () -> Void
     ) {
+        relay?.shutdown()
+        relay = nil
         completionHandler()
     }
 }

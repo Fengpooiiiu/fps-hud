@@ -51,7 +51,7 @@ struct FishHUDShortcuts: AppShortcutsProvider {
             intent: QuickLaunchIntent(),
             phrases: [
                 "用 \(.applicationName) 启动游戏",
-                "带面板启动游戏"
+                "让 \(.applicationName) 带面板启动"
             ],
             shortTitle: "一键启动",
             systemImageName: "play.fill"
