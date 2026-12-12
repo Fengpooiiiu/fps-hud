@@ -109,3 +109,16 @@ jobs:
           name: build-log
           path: build.log
           if-no-files-found: warn
+
+      - name: Publish IPA as release asset
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="ipa-${{ github.run_number }}"
+          gh release create "$TAG" build/FishHUD.ipa \
+            --title "FishHUD build ${{ github.run_number }}" \
+            --notes "workflow build ${{ github.run_number }}" \
+            --latest || true
+          gh release view "$TAG" --json assets -q '.assets[].name'
