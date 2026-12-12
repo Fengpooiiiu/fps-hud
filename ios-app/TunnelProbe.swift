@@ -111,9 +111,6 @@ final class TunnelProbe: ObservableObject {
             } else {
                 lines.append("配置: 不是 Packet Tunnel")
             }
-            if let error = manager.connection.error {
-                lines.append("会话错误: \(error.localizedDescription)")
-            }
         } else {
             lines.append("session: 还没有配置")
         }
@@ -270,7 +267,7 @@ final class TunnelProbe: ObservableObject {
             let mgr = try await findOrMakeManager()
             mgr.isEnabled = true
             try await mgr.saveToPreferences()
-            await mgr.loadFromPreferences()
+            try await mgr.loadFromPreferences()
 
             guard let proto = mgr.protocolConfiguration as? NETunnelProviderProtocol else {
                 phase = .failed("配置类型不对")
@@ -283,10 +280,13 @@ final class TunnelProbe: ObservableObject {
 
             // 只认 session.status 真的到 connected，不再拿「调用没报错」当已启动。
             let deadline = Date().addingTimeInterval(20)
+            let startedAt = Date()
+            var sawConnecting = false
             while Date() < deadline {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 let status = mgr.connection.status
                 statusLine = "session: \(Self.describe(status))"
+                if status == .connecting { sawConnecting = true }
                 if status == .connected {
                     phase = .running
                     statusLine = "已连上"
@@ -294,9 +294,10 @@ final class TunnelProbe: ObservableObject {
                     await refreshSnapshot()
                     return
                 }
-                if status == .disconnected, let error = mgr.connection.error {
-                    phase = .failed(String(describing: error))
-                    detail = "session=disconnected：\(error.localizedDescription)"
+                if status == .disconnected,
+                   sawConnecting || Date().timeIntervalSince(startedAt) > 3 {
+                    phase = .failed("session=disconnected")
+                    detail = "session=disconnected（系统没给出原因）"
                     await refreshSnapshot()
                     return
                 }
@@ -458,6 +459,7 @@ struct TunnelProbeCard: View {
 
     private var stateColor: Color {
         switch probe.phase {
+        case .idle: return .secondary
         case .preparing: return Theme.accent
         case .running: return .green
         case .failed: return .red
