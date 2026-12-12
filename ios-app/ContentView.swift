@@ -5,6 +5,7 @@ import UIKit
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject private var pairing = PairingController.shared
+    @ObservedObject private var probe = TunnelProbe.shared
     @Environment(\.scenePhase) private var scenePhase
 
     /// 记住上次带的游戏。
@@ -16,6 +17,8 @@ struct ContentView: View {
     @State private var showAppList = false
     @State private var showGuide = false
     @State private var showIntro = true
+    /// 启动进度：连隧道 0.35 → 注入 0.55 → 爬升到 0.75 → 成功满格。
+    @State private var progress: Double = 0
 
     /// 和平精英。名字也能认出来，这个 id 只是第一步的捷径。
     private let pubgBundle = "com.tencent.tmgp.pubgmhd"
@@ -69,13 +72,17 @@ struct ContentView: View {
         .task {
             model.bootstrap()
             if model.isPaired { await model.refreshApps() }
+            await probe.autoStart()
             await handlePendingLaunchIfNeeded()
             // 动画大约一秒，留一点余量再淡出到主界面。
             try? await Task.sleep(nanoseconds: 1_450_000_000)
             withAnimation(.easeOut(duration: 0.45)) { showIntro = false }
         }
         .onChange(of: scenePhase) { phase in
-            if phase == .active { model.refreshVPN() }
+            if phase == .active {
+                model.refreshVPN()
+                Task { await probe.autoStart() }
+            }
         }
         .onChange(of: model.isPaired) { paired in
             if paired { Haptics.success() }
@@ -92,7 +99,7 @@ struct ContentView: View {
                 launchCard
                 LaunchHistoryCard()
                 plaque
-                TunnelProbeCard()
+                footer
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 18)
@@ -147,18 +154,20 @@ struct ContentView: View {
         HStack(spacing: 10) {
             Button {
                 Haptics.light()
-                if model.vpn.isConnected {
-                    model.refreshVPN()
-                } else {
-                    model.openVPN()
+                Task {
+                    if probe.isRunning {
+                        await probe.refresh()
+                    } else {
+                        await probe.autoStart()
+                    }
                 }
             } label: {
                 statusChip(
-                    title: model.vpn.isConnected ? "VPN 已连" : "VPN 未连",
-                    detail: model.vpn.isConnected
-                        ? (model.vpn.tunnelAddress ?? "隧道已通")
-                        : "点这里打开 LocalDevVPN",
-                    good: model.vpn.isConnected
+                    title: probe.isRunning ? "隧道已连" : "隧道未连",
+                    detail: probe.isRunning
+                        ? (probe.address ?? "10.7.1.1")
+                        : (probe.phase == .preparing ? "正在连接" : "点这里连上隧道"),
+                    good: probe.isRunning
                 )
             }
             .buttonStyle(.plain)
@@ -208,10 +217,6 @@ struct ContentView: View {
                     if isLaunching {
                         Text(launchPhaseText)
                             .font(.system(size: 17, weight: .semibold, design: .rounded))
-                        ProgressView()
-                            .progressViewStyle(.linear)
-                            .tint(.white)
-                            .frame(width: 150)
                     } else if failureText != nil {
                         Text("重试")
                             .font(.system(size: 19, weight: .semibold, design: .rounded))
@@ -240,6 +245,20 @@ struct ContentView: View {
             }
             .buttonStyle(PressScaleStyle())
             .disabled(isLaunching)
+
+            if isLaunching || progress > 0 {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.10))
+                        Capsule()
+                            .fill(Theme.accent)
+                            .frame(width: max(6, geo.size.width * min(max(progress, 0), 1)))
+                    }
+                }
+                .frame(height: 6)
+                .animation(.easeInOut(duration: 0.25), value: progress)
+            }
 
             HStack(spacing: 8) {
                 Button {
@@ -295,10 +314,41 @@ struct ContentView: View {
     private func onLaunch() {
         if isLaunching { return }
         Haptics.medium()
-        if let t = target {
-            model.launch(t)
-        } else {
+        guard let t = target else {
+            Haptics.light()
             showAppList = true
+            return
+        }
+
+        let before = model.lastLaunchSeconds
+        progress = 0.08
+
+        Task {
+            // 阶段一：隧道。没连上就自己连，连不上就停在这一步。
+            await probe.autoStart()
+            guard probe.isRunning else {
+                withAnimation(.easeInOut(duration: 0.25)) { progress = 0.16 }
+                return
+            }
+            withAnimation(.easeInOut(duration: 0.3)) { progress = 0.35 }
+
+            // 阶段二：配对注入。
+            model.launch(t)
+            withAnimation(.easeInOut(duration: 0.3)) { progress = 0.55 }
+
+            // 阶段三：等游戏起来，慢慢爬到 0.75，卡住就停在那儿。
+            while isLaunching, progress < 0.75 {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    progress = min(0.75, progress + 0.02)
+                }
+            }
+
+            if model.lastLaunchSeconds != before {
+                withAnimation(.easeInOut(duration: 0.3)) { progress = 1.0 }
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                withAnimation(.easeOut(duration: 0.3)) { progress = 0 }
+            }
         }
     }
 
@@ -317,6 +367,29 @@ struct ContentView: View {
         // 等界面把状态画出来，再触发，否则按钮还压在选择态上。
         try? await Task.sleep(nanoseconds: 350_000_000)
         onLaunch()
+    }
+
+    // MARK: - 署名
+
+    private var footer: some View {
+        VStack(spacing: 5) {
+            Text("主人好穷，我经常没有大米饭吃。")
+                .font(.system(size: 10.5, design: .rounded))
+                .foregroundStyle(.secondary.opacity(0.55))
+            Text("— 大肥鱼")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary.opacity(0.40))
+            Text("抖音 83171618164 · 快手 xx1687684706")
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(.secondary.opacity(0.35))
+                .padding(.top, 2)
+            Text("github.com/Fengpooiiiu/fps-hud")
+                .font(.system(size: 9, design: .monospaced))
+                .foregroundStyle(.secondary.opacity(0.30))
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
     }
 
     // MARK: - 铭牌
