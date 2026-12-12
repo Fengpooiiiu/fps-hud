@@ -198,8 +198,30 @@ final class TCPRelay {
     }
 
     private func write(_ packet: Data) {
-        flow.writePackets([packet], withProtocols: [NSNumber(value: AF_INET)])
         onStage?(49)
+
+        // 发之前先自检：校验和不对的话包会被系统静默丢掉，外面只看到超时。
+        guard packet.count >= 40 else {
+            onStage?(55)
+            return
+        }
+        let ipHeaderOK = packet.subdata(in: 0 ..< 20).ipChecksum() == 0
+        guard ipHeaderOK else {
+            onStage?(55)
+            return
+        }
+        let source = packet.uint32(at: 12)
+        let destination = packet.uint32(at: 16)
+        let stored = UInt16(packet[36]) << 8 | UInt16(packet[37])
+        let computed = packet.tcpChecksum(source: source, destination: destination,
+                                          tcpOffset: 20, tcpLength: packet.count - 20)
+        guard stored == computed else {
+            onStage?(57)
+            return
+        }
+
+        let accepted = flow.writePackets([packet], withProtocols: [NSNumber(value: AF_INET)])
+        onStage?(accepted ? 62 : 63)
     }
 
     // MARK: - 组包
@@ -467,6 +489,13 @@ private extension Data {
         header.append(contentsOf: [0x00, 0x00])               // urgent pointer
         append(contentsOf: header)
         append(payload)
+    }
+
+    func uint32(at offset: Int) -> UInt32 {
+        let bytes = [UInt8](self)
+        guard offset + 3 < bytes.count else { return 0 }
+        return UInt32(bytes[offset]) << 24 | UInt32(bytes[offset + 1]) << 16
+            | UInt32(bytes[offset + 2]) << 8 | UInt32(bytes[offset + 3])
     }
 
     func ipChecksum() -> UInt16 {

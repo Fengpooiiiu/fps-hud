@@ -87,6 +87,10 @@ final class TunnelProbe: ObservableObject {
         case 49: return "回包写进过 packetFlow"
         case 50: return "连上 127.0.0.1"
         case 51: return "连 127.0.0.1 失败"
+        case 55: return "回包 IP 头校验和自检没过，没发出去"
+        case 57: return "回包 TCP 校验和自检没过，没发出去"
+        case 62: return "回包发了，系统接受了"
+        case 63: return "回包发了，系统拒了（writePackets 返回 false）"
         default: return step < 46 ? "刚起" : "更靠后（\(step)）"
         }
     }
