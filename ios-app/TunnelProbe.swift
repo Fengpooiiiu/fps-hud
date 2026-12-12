@@ -134,6 +134,10 @@ struct TunnelProbeCard: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             Text(probe.detail)
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .truncationMode(.middle)
 
             if probe.phase == .running {
                 Button {
@@ -154,10 +158,6 @@ struct TunnelProbeCard: View {
                         .textSelection(.enabled)
                 }
             }
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .truncationMode(.middle)
 
             Button {
                 Haptics.light()
