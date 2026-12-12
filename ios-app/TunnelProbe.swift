@@ -130,7 +130,16 @@ final class TunnelProbe: ObservableObject {
         let vpn = NetworkStatus.vpnState()
         if let address = vpn.tunnelAddress {
             lines.append("隧道网卡: \(vpn.interfaceName ?? "?") \(address)")
-            lines.append(address == "10.7.9.44" ? "→ 是这一版扩展写的设置" : "→ 不是 10.7.9.44，跑的是别的扩展")
+            switch address {
+            case "10.7.9.44":
+                lines.append("→ 扩展起来了，但消息和包都还没到过")
+            case "10.7.9.45":
+                lines.append("→ handleAppMessage 跑过：消息到了扩展，只是回包没回来")
+            case "10.7.9.46":
+                lines.append("→ packetFlow 收到过包：包进隧道了")
+            default:
+                lines.append("→ 不是 10.7.9.4x，跑的是别的扩展")
+            }
         } else {
             lines.append("隧道网卡: 没有")
         }

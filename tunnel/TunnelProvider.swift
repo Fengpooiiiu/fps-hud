@@ -9,16 +9,16 @@ final class TunnelProvider: NEPacketTunnelProvider {
 
     private var relay: TCPRelay?
 
-    override func startTunnel(
-        options: [String: NSObject]?,
-        completionHandler: @escaping (Error?) -> Void
-    ) {
-        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "10.7.0.1")
+    /// 当前网卡地址的最后一位，用来当「日志」用：
+    /// 44 基础、45 handleAppMessage 跑过、46 packetFlow 收到过包。
+    /// App 那边只要读网卡地址，就知道扩展内部走到哪一步了。
+    private var stage = 44
+    private let stageQueue = DispatchQueue(label: "fishhud.tunnel.stage")
 
-        // 2.4.4 起隧道本地地址写成 10.7.9.44：卡上显示的网卡地址如果就是这个，
-        // 说明跑的是这一版扩展写进去的设置，而不是旧进程留下的 10.7.0.2。
+    private func makeSettings(_ lastOctet: Int) -> NEPacketTunnelNetworkSettings {
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "10.7.0.1")
         let ipv4 = NEIPv4Settings(
-            addresses: ["10.7.9.44"],
+            addresses: ["10.7.9.\(lastOctet)"],
             subnetMasks: ["255.255.255.0"]
         )
         // 只接管 10.7.0.0/24：RSD 的转发走这里，其他流量照旧。
@@ -27,19 +27,32 @@ final class TunnelProvider: NEPacketTunnelProvider {
         ]
         settings.ipv4Settings = ipv4
         settings.mtu = 1400
+        return settings
+    }
 
-        // 2.4.5：先起转发，再写网络设置。
-        //
-        // 顺序换过来以后，网卡地址本身就是一位信号：
-        //   网卡上出现 10.7.9.44 → relay.start() 返回过，转发没有卡死启动流程；
-        //   一直停在「准备中」/20 秒不到 connected → relay.start() 根本没返回，
-        //   卡住的就是它，跟消息通道无关。
-        let relay = TCPRelay(flow: self.packetFlow)
+    /// 把状态写进网卡地址。只往前走，不回头。
+    private func mark(_ next: Int) {
+        stageQueue.async { [weak self] in
+            guard let self, next > self.stage else { return }
+            self.stage = next
+            let settings = self.makeSettings(next)
+            self.setTunnelNetworkSettings(settings) { _ in }
+        }
+    }
+
+    override func startTunnel(
+        options: [String: NSObject]?,
+        completionHandler: @escaping (Error?) -> Void
+    ) {
+        // 2.4.5 起先起转发、再写网络设置：网卡地址出现，就说明 relay.start()
+        // 返回过，启动流程没被卡住。
+        let relay = TCPRelay(flow: self.packetFlow, onFirstPacket: { [weak self] in
+            self?.mark(46)
+        })
         self.relay = relay
         relay.start()
 
-        setTunnelNetworkSettings(settings) { [weak self] error in
-            guard let self else { return }
+        setTunnelNetworkSettings(makeSettings(stage)) { error in
             guard error == nil else {
                 completionHandler(error)
                 return
@@ -48,10 +61,11 @@ final class TunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    /// 第一阶段只做一件事：不管收到什么，先回一个固定 JSON。
-    /// 能回，说明扩展活着、消息通道通；回不了，问题就在扩展加载或签名。
-    /// 带 "stats" 的才回统计。
+    /// 不管收到什么，先回一个固定 JSON。2.4.6 起在回之前把网卡地址推到
+    /// 10.7.9.45：App 读得到这个地址，就证明 handler 真的跑过，问题只在回包。
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
+        mark(45)
+
         let text = String(decoding: messageData, as: UTF8.self)
         if text == "stats", let relay {
             completionHandler?(relay.diagnostics())

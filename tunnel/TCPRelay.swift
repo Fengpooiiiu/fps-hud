@@ -17,7 +17,10 @@ import NetworkExtension
 final class TCPRelay {
 
     /// 隧道内我们的地址，也是给客户端的源地址。
-    private let localAddress: UInt32 = 0x0A070002   // 10.7.0.2
+    /// 回包的源地址必须等于 App 拨的那个地址（10.7.0.1）。
+    /// 之前一直用设备自己的隧道地址做源，App 收到来源对不上的 SYN-ACK 会直接丢掉，
+    /// 表现就是连接一路超时。
+    private let localAddress: UInt32 = 0x0A070001   // 10.7.0.1
     /// 被拨的网关地址：所有发到它的连接都转到本机回环。
     private let gatewayAddress: UInt32 = 0x0A070001 // 10.7.0.1
 
@@ -37,8 +40,12 @@ final class TCPRelay {
     private var lastError = "—"
     private var lastTarget = "—"
 
-    init(flow: NEPacketTunnelFlow) {
+    private let onFirstPacket: (() -> Void)?
+    private var reportedFirstPacket = false
+
+    init(flow: NEPacketTunnelFlow, onFirstPacket: (() -> Void)? = nil) {
         self.flow = flow
+        self.onFirstPacket = onFirstPacket
     }
 
     // MARK: - 入口
@@ -50,6 +57,10 @@ final class TCPRelay {
     private func readLoop() {
         flow.readPackets { [weak self] packets, _ in
             guard let self else { return }
+            if !packets.isEmpty, !self.reportedFirstPacket {
+                self.reportedFirstPacket = true
+                self.onFirstPacket?()
+            }
             for packet in packets {
                 self.queue.async {
                     self.statPacketsRaw += 1
