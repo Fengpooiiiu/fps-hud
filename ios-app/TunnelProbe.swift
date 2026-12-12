@@ -148,7 +148,9 @@ final class TunnelProbe: ObservableObject {
         if let address = vpn.tunnelAddress {
             lines.append("隧道网卡: \(vpn.interfaceName ?? "?") \(address)")
             let parts = address.split(separator: ".").compactMap { Int($0) }
-            if parts.count == 4, parts[0] == 10, parts[1] == 7, parts[2] >= 9 {
+            if address == "10.7.1.1" {
+                lines.append("模式: 地址镜像（和 LocalDevVPN 同款），TCP 交给系统")
+            } else if parts.count == 4, parts[0] == 10, parts[1] == 7, parts[2] >= 9 {
                 lines.append("消息: " + (parts[2] >= 10 ? "handleAppMessage 跑过" : "没收到过 App 消息"))
                 lines.append("转发: 第 \(parts[3]) 步 " + TunnelProbe.stageName(parts[3]))
             } else {

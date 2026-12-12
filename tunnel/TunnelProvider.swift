@@ -1,90 +1,77 @@
 import Foundation
 import NetworkExtension
 
-/// 内嵌隧道：把 10.7.0.0/24 收进来，再在扩展里把发往 10.7.0.1 的 TCP
-/// 连接转到本机回环，替掉原来要手动打开的 LocalDevVPN。
+/// 内嵌隧道：把发往 10.7.0.1 的流量镜像回本机，让系统自己的 TCP 栈去接 RSD。
 ///
-/// 2.4.7 起把网卡地址当成一条日志：
-///   10.7.<消息位>.<转发位>
-///   消息位 9 = 没收到过 App 消息，10 = handleAppMessage 跑过
-///   转发位 44 刚起、46 收到包、47 解析出 TCP、48 看到 SYN、
-///          49 发出过回包、50 连上 127.0.0.1、51 连 127.0.0.1 失败
-/// App 只读地址就知道扩展内部走到哪一步，不依赖那两条不通的消息通道。
+/// 做法沿用 LocalDevVPN（SideStore Team / jkcoxson，StosVPN License）：
+/// 隧道里只放 10.7.0.1/32 这一个对端，设备地址是 10.7.1.1；
+/// 收到包就把源 IP 和目的 IP 对调，原样写回隧道。
+///
+/// 于是 App 拨 10.7.0.1 时，包会变成「10.7.0.1 发往本机」，设备自己的 TCP 栈
+/// 当成是本机收到连接，交给 49152 的监听；回包再镜像回去。握手、序列号、重传
+/// 全由系统完成，扩展里一行 TCP 都不用写。
+///
+/// 校验和也不用重算：伪首部里源地址和目的地址只是换了位置，求和结果不变，
+/// 所以原来的 IP 头和 TCP 校验和照样成立。
 final class TunnelProvider: NEPacketTunnelProvider {
 
-    private var relay: TCPRelay?
-
-    private let stageQueue = DispatchQueue(label: "fishhud.tunnel.stage")
-    private var messageStage = 9
-    private var relayStage = 44
-
-    private func makeSettings() -> NEPacketTunnelNetworkSettings {
-        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "10.7.0.1")
-        let ipv4 = NEIPv4Settings(
-            addresses: ["10.7.\(messageStage).\(relayStage)"],
-            subnetMasks: ["255.255.255.0"]
-        )
-        // 只接管 10.7.0.0/24：RSD 的转发走这里，其他流量照旧。
-        ipv4.includedRoutes = [
-            NEIPv4Route(destinationAddress: "10.7.0.0", subnetMask: "255.255.255.0")
-        ]
-        settings.ipv4Settings = ipv4
-        settings.mtu = 1400
-        return settings
-    }
-
-    private func publish() {
-        stageQueue.async { [weak self] in
-            guard let self else { return }
-            self.setTunnelNetworkSettings(self.makeSettings()) { _ in }
-        }
-    }
-
-    private func markMessage() {
-        stageQueue.async { [weak self] in
-            guard let self, self.messageStage < 10 else { return }
-            self.messageStage = 10
-            self.setTunnelNetworkSettings(self.makeSettings()) { _ in }
-        }
-    }
-
-    private func markRelay(_ step: Int) {
-        stageQueue.async { [weak self] in
-            guard let self, step > self.relayStage else { return }
-            self.relayStage = step
-            self.setTunnelNetworkSettings(self.makeSettings()) { _ in }
-        }
-    }
+    private let ifaceIP = "10.7.1.1"
+    private let peerIP = "10.7.0.1"
 
     override func startTunnel(
         options: [String: NSObject]?,
         completionHandler: @escaping (Error?) -> Void
     ) {
-        // 先起转发、再写网络设置：网卡地址出现，就说明 relay.start() 返回过。
-        let relay = TCPRelay(flow: self.packetFlow) { [weak self] step in
-            self?.markRelay(step)
-        }
-        self.relay = relay
-        relay.start()
+        let ipv4 = NEIPv4Settings(
+            addresses: [ifaceIP],
+            subnetMasks: ["255.255.255.255"]
+        )
+        // 只接管对端这一个地址，其余流量照旧走系统自己的网。
+        ipv4.includedRoutes = [
+            NEIPv4Route(destinationAddress: peerIP, subnetMask: "255.255.255.255")
+        ]
+        ipv4.excludedRoutes = [NEIPv4Route.default()]
 
-        setTunnelNetworkSettings(makeSettings()) { error in
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: peerIP)
+        settings.ipv4Settings = ipv4
+        settings.mtu = 1400
+
+        setTunnelNetworkSettings(settings) { [weak self] error in
+            guard let self else { return }
             guard error == nil else {
                 completionHandler(error)
                 return
             }
+            self.reflect()
             completionHandler(nil)
         }
     }
 
-    /// 不管收到什么，先回一个固定 JSON；同时把消息位推到 10。
-    override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
-        markMessage()
+    /// 镜像循环：把每个 IPv4 包的源地址和目的地址对调后写回隧道。
+    private func reflect() {
+        packetFlow.readPackets { [weak self] packets, protocols in
+            guard let self else { return }
 
-        let text = String(decoding: messageData, as: UTF8.self)
-        if text == "stats", let relay {
-            completionHandler?(relay.diagnostics())
-            return
+            var modified = packets
+            for index in modified.indices
+            where protocols[index].int32Value == AF_INET && modified[index].count >= 20 {
+                modified[index].withUnsafeMutableBytes { bytes in
+                    guard let base = bytes.baseAddress?.assumingMemoryBound(to: UInt32.self)
+                    else { return }
+                    let source = base[3]
+                    let destination = base[4]
+                    base[3] = destination
+                    base[4] = source
+                }
+            }
+
+            self.packetFlow.writePackets(modified, withProtocols: protocols)
+            self.reflect()
         }
+    }
+
+    /// 消息通道留着做个活体检测。转不转发跟它无关，坏了也不影响。
+    override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         let alive = #"{"status":"ok","message":"provider_alive"}"#
         completionHandler?(Data(alive.utf8))
     }
@@ -93,8 +80,6 @@ final class TunnelProvider: NEPacketTunnelProvider {
         with reason: NEProviderStopReason,
         completionHandler: @escaping () -> Void
     ) {
-        relay?.shutdown()
-        relay = nil
         completionHandler()
     }
 }

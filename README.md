@@ -19,6 +19,12 @@
 3. 打开 App，点「未配对」→ 去 设置 → 隐私与安全性 → 开发者模式 → 与 MetalHUD 配对，把 6 位 PIN 填回 App
 4. 点启动，游戏带着帧率面板起来
 
+## 隧道
+
+内嵌的 Packet Tunnel 不实现 TCP，只做地址镜像：隧道里只放 `10.7.0.1/32`，设备地址 `10.7.1.1`，收到的包把源/目的 IP 对调后写回去，交给系统自己的 TCP 栈去连本机的 49152 端口。
+
+这套做法来自 [LocalDevVPN](https://github.com/jkcoxson/LocalDevVPN)（SideStore Team / jkcoxson），按其 StosVPN License 使用并注明出处；本项目据此实现，未重发原项目。
+
 ## 构建
 
 GitHub Actions 出未签名 IPA（`FishHUD-ipa` artifact），自己签名后装。Rust 部分由 CI 编译。
