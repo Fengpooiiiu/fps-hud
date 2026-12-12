@@ -4,21 +4,24 @@ import NetworkExtension
 /// 内嵌隧道：把 10.7.0.0/24 收进来，再在扩展里把发往 10.7.0.1 的 TCP
 /// 连接转到本机回环，替掉原来要手动打开的 LocalDevVPN。
 ///
-/// 起不来的话，界面上的「打开 LocalDevVPN」还在，可以退回老路。
+/// 2.4.7 起把网卡地址当成一条日志：
+///   10.7.<消息位>.<转发位>
+///   消息位 9 = 没收到过 App 消息，10 = handleAppMessage 跑过
+///   转发位 44 刚起、46 收到包、47 解析出 TCP、48 看到 SYN、
+///          49 发出过回包、50 连上 127.0.0.1、51 连 127.0.0.1 失败
+/// App 只读地址就知道扩展内部走到哪一步，不依赖那两条不通的消息通道。
 final class TunnelProvider: NEPacketTunnelProvider {
 
     private var relay: TCPRelay?
 
-    /// 当前网卡地址的最后一位，用来当「日志」用：
-    /// 44 基础、45 handleAppMessage 跑过、46 packetFlow 收到过包。
-    /// App 那边只要读网卡地址，就知道扩展内部走到哪一步了。
-    private var stage = 44
     private let stageQueue = DispatchQueue(label: "fishhud.tunnel.stage")
+    private var messageStage = 9
+    private var relayStage = 44
 
-    private func makeSettings(_ lastOctet: Int) -> NEPacketTunnelNetworkSettings {
+    private func makeSettings() -> NEPacketTunnelNetworkSettings {
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "10.7.0.1")
         let ipv4 = NEIPv4Settings(
-            addresses: ["10.7.9.\(lastOctet)"],
+            addresses: ["10.7.\(messageStage).\(relayStage)"],
             subnetMasks: ["255.255.255.0"]
         )
         // 只接管 10.7.0.0/24：RSD 的转发走这里，其他流量照旧。
@@ -30,13 +33,26 @@ final class TunnelProvider: NEPacketTunnelProvider {
         return settings
     }
 
-    /// 把状态写进网卡地址。只往前走，不回头。
-    private func mark(_ next: Int) {
+    private func publish() {
         stageQueue.async { [weak self] in
-            guard let self, next > self.stage else { return }
-            self.stage = next
-            let settings = self.makeSettings(next)
-            self.setTunnelNetworkSettings(settings) { _ in }
+            guard let self else { return }
+            self.setTunnelNetworkSettings(self.makeSettings()) { _ in }
+        }
+    }
+
+    private func markMessage() {
+        stageQueue.async { [weak self] in
+            guard let self, self.messageStage < 10 else { return }
+            self.messageStage = 10
+            self.setTunnelNetworkSettings(self.makeSettings()) { _ in }
+        }
+    }
+
+    private func markRelay(_ step: Int) {
+        stageQueue.async { [weak self] in
+            guard let self, step > self.relayStage else { return }
+            self.relayStage = step
+            self.setTunnelNetworkSettings(self.makeSettings()) { _ in }
         }
     }
 
@@ -44,15 +60,14 @@ final class TunnelProvider: NEPacketTunnelProvider {
         options: [String: NSObject]?,
         completionHandler: @escaping (Error?) -> Void
     ) {
-        // 2.4.5 起先起转发、再写网络设置：网卡地址出现，就说明 relay.start()
-        // 返回过，启动流程没被卡住。
-        let relay = TCPRelay(flow: self.packetFlow, onFirstPacket: { [weak self] in
-            self?.mark(46)
-        })
+        // 先起转发、再写网络设置：网卡地址出现，就说明 relay.start() 返回过。
+        let relay = TCPRelay(flow: self.packetFlow) { [weak self] step in
+            self?.markRelay(step)
+        }
         self.relay = relay
         relay.start()
 
-        setTunnelNetworkSettings(makeSettings(stage)) { error in
+        setTunnelNetworkSettings(makeSettings()) { error in
             guard error == nil else {
                 completionHandler(error)
                 return
@@ -61,10 +76,9 @@ final class TunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    /// 不管收到什么，先回一个固定 JSON。2.4.6 起在回之前把网卡地址推到
-    /// 10.7.9.45：App 读得到这个地址，就证明 handler 真的跑过，问题只在回包。
+    /// 不管收到什么，先回一个固定 JSON；同时把消息位推到 10。
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
-        mark(45)
+        markMessage()
 
         let text = String(decoding: messageData, as: UTF8.self)
         if text == "stats", let relay {

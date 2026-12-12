@@ -78,6 +78,19 @@ final class TunnelProbe: ObservableObject {
         return "\(appId) \(flag)"
     }
 
+    static func stageName(_ step: Int) -> String {
+        switch step {
+        case 44: return "刚起"
+        case 46: return "packetFlow 收到过包"
+        case 47: return "解析出 IPv4/TCP，目标在我们的网段"
+        case 48: return "看到 SYN"
+        case 49: return "回包写进过 packetFlow"
+        case 50: return "连上 127.0.0.1"
+        case 51: return "连 127.0.0.1 失败"
+        default: return step < 46 ? "刚起" : "更靠后（\(step)）"
+        }
+    }
+
     // MARK: - 状态
 
     static func describe(_ status: NEVPNStatus) -> String {
@@ -130,15 +143,12 @@ final class TunnelProbe: ObservableObject {
         let vpn = NetworkStatus.vpnState()
         if let address = vpn.tunnelAddress {
             lines.append("隧道网卡: \(vpn.interfaceName ?? "?") \(address)")
-            switch address {
-            case "10.7.9.44":
-                lines.append("→ 扩展起来了，但消息和包都还没到过")
-            case "10.7.9.45":
-                lines.append("→ handleAppMessage 跑过：消息到了扩展，只是回包没回来")
-            case "10.7.9.46":
-                lines.append("→ packetFlow 收到过包：包进隧道了")
-            default:
-                lines.append("→ 不是 10.7.9.4x，跑的是别的扩展")
+            let parts = address.split(separator: ".").compactMap { Int($0) }
+            if parts.count == 4, parts[0] == 10, parts[1] == 7, parts[2] >= 9 {
+                lines.append("消息: " + (parts[2] >= 10 ? "handleAppMessage 跑过" : "没收到过 App 消息"))
+                lines.append("转发: 第 \(parts[3]) 步 " + TunnelProbe.stageName(parts[3]))
+            } else {
+                lines.append("→ 不是 10.7.x.y 这种地址，跑的是别的扩展")
             }
         } else {
             lines.append("隧道网卡: 没有")

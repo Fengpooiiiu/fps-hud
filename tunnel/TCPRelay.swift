@@ -40,12 +40,13 @@ final class TCPRelay {
     private var lastError = "—"
     private var lastTarget = "—"
 
-    private let onFirstPacket: (() -> Void)?
+    /// 转发走到哪一步的回调，扩展会把它写进网卡地址，当现成的日志用。
+    private let onStage: ((Int) -> Void)?
     private var reportedFirstPacket = false
 
-    init(flow: NEPacketTunnelFlow, onFirstPacket: (() -> Void)? = nil) {
+    init(flow: NEPacketTunnelFlow, onStage: ((Int) -> Void)? = nil) {
         self.flow = flow
-        self.onFirstPacket = onFirstPacket
+        self.onStage = onStage
     }
 
     // MARK: - 入口
@@ -59,7 +60,7 @@ final class TCPRelay {
             guard let self else { return }
             if !packets.isEmpty, !self.reportedFirstPacket {
                 self.reportedFirstPacket = true
-                self.onFirstPacket?()
+                self.onStage?(46)
             }
             for packet in packets {
                 self.queue.async {
@@ -96,6 +97,10 @@ final class TCPRelay {
         return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
     }
 
+    fileprivate func markStage(_ step: Int) {
+        onStage?(step)
+    }
+
     fileprivate func noteConnectSucceeded(_ target: String) {
         statConnectOK += 1
         lastTarget = target
@@ -123,6 +128,7 @@ final class TCPRelay {
         // 整个 10.7.0.0/24 都算我们的：App 先拨 10.7.0.1，失败会退到 .2 / .3，
         // 而这些地址在 iOS 看来有些会被当成隧道端点，不一定都能进 packetFlow。
         guard (frame.destination & 0xFFFFFF00) == 0x0A070000 else { return }
+        onStage?(47)
 
         let key = "\(frame.source):\(tcp.sourcePort):\(tcp.destinationPort)"
 
@@ -133,6 +139,7 @@ final class TCPRelay {
 
         if tcp.isSyn && !tcp.isAck {
             statSyn += 1
+            onStage?(48)
             if let existing = connections.removeValue(forKey: key) { existing.close() }
             let connection = Connection(
                 relay: self,
@@ -192,6 +199,7 @@ final class TCPRelay {
 
     private func write(_ packet: Data) {
         flow.writePackets([packet], withProtocols: [NSNumber(value: AF_INET)])
+        onStage?(49)
     }
 
     // MARK: - 组包
@@ -288,6 +296,7 @@ private final class Connection {
             let code = errno
             Darwin.close(fd)
             relay?.noteConnectFailed("127.0.0.1:\(servicePort)", String(cString: strerror(code)))
+            relay?.markStage(51)
             // 连不上就直接回 RST，让 App 立刻失败，不必等满超时。
             relay?.send(self, payload: Data(), flags: 0x14)
             finish()
@@ -296,6 +305,7 @@ private final class Connection {
 
         socketFD = fd
         relay?.noteConnectSucceeded("127.0.0.1:\(servicePort)")
+        relay?.markStage(50)
         readFromLocal(fd)
     }
 
