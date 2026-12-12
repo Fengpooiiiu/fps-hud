@@ -15,8 +15,10 @@ final class TunnelProvider: NEPacketTunnelProvider {
     ) {
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "10.7.0.1")
 
+        // 2.4.4 起隧道本地地址写成 10.7.9.44：卡上显示的网卡地址如果就是这个，
+        // 说明跑的是这一版扩展写进去的设置，而不是旧进程留下的 10.7.0.2。
         let ipv4 = NEIPv4Settings(
-            addresses: ["10.7.0.2"],
+            addresses: ["10.7.9.44"],
             subnetMasks: ["255.255.255.0"]
         )
         // 只接管 10.7.0.0/24：RSD 的转发走这里，其他流量照旧。

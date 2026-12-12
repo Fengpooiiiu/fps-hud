@@ -1,11 +1,12 @@
 import Foundation
+import Network
 import NetworkExtension
 import SwiftUI
 
 /// 内嵌隧道：把发往 10.7.0.1 的连接转到本机 RSD，替掉 LocalDevVPN。
 ///
-/// 这一步跟启动游戏无关，也不会改任何路由以外的设置。它的唯一作用是回答
-/// 一个问题：这个描述文件签出来的包，能不能真的开起 Network Extension。
+/// 2.4.4 起这一块只做诊断：把真实会话状态、真实 provider id、真实签名标识、
+/// 试连结果都摆出来，不再拿「已请求启动」当「已连上」。
 @MainActor
 final class TunnelProbe: ObservableObject {
 
@@ -18,23 +19,138 @@ final class TunnelProbe: ObservableObject {
         case failed(String)
     }
 
-    /// 扩展的 bundle id。主 App 是 com.fishhud.hud，所以扩展是它加后缀。
-    static let providerBundleId = "com.fishhud.hud.tunnel"
+    /// 扩展 bundle id 的兜底值。实际用 `resolvedProviderBundleId`，因为全能签
+    /// 重签名有可能改写 bundle id，写死的话会指到一条根本不存在的扩展。
+    static let fallbackProviderBundleId = "com.fishhud.hud.tunnel"
+
+    static let tunnelGateway = "10.7.0.1"
+    static let tunnelPort: UInt16 = 49152
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var detail: String = "还没试过"
     @Published private(set) var statusLine: String = "—"
+    @Published private(set) var snapshot: String = ""
     @Published var diagnosticsText: String?
+    @Published var connectText: String?
 
     private var manager: NETunnelProviderManager?
+
+    // MARK: - 标识
+
+    /// 安装后的 appex 真实 CFBundleIdentifier，读不到才退回硬编码。
+    static var resolvedProviderBundleId: String {
+        if let url = Bundle.main.builtInPlugInsURL,
+           let items = try? FileManager.default.contentsOfDirectory(
+                at: url, includingPropertiesForKeys: nil),
+           let appex = items.first(where: { $0.pathExtension == "appex" }),
+           let info = Bundle(url: appex),
+           let id = info.bundleIdentifier {
+            return id
+        }
+        return fallbackProviderBundleId
+    }
+
+    static var appexURL: URL? {
+        guard let url = Bundle.main.builtInPlugInsURL,
+              let items = try? FileManager.default.contentsOfDirectory(
+                at: url, includingPropertiesForKeys: nil)
+        else { return nil }
+        return items.first { $0.pathExtension == "appex" }
+    }
+
+    /// 从 embedded.mobileprovision 里抠出 application-identifier。
+    /// 描述文件是 CMS 包着的明文 plist，截 <?xml 到 </plist> 就能解析。
+    static func provisioningAppId(at url: URL?) -> String {
+        guard let url,
+              let data = FileManager.default.contents(atPath: url.path),
+              let text = String(data: data, encoding: .isoLatin1),
+              let start = text.range(of: "<?xml"),
+              let end = text.range(of: "</plist>") else { return "无" }
+        let slice = String(text[start.lowerBound..<end.upperBound])
+        guard let plistData = slice.data(using: .isoLatin1),
+              let plist = try? PropertyListSerialization.propertyList(
+                from: plistData, options: [], format: nil) as? [String: Any],
+              let entitlements = plist["Entitlements"] as? [String: Any],
+              let appId = entitlements["application-identifier"] as? String
+        else { return "无" }
+        let ne = entitlements["com.apple.developer.networking.networkextension"] as? [String]
+        let flag = (ne?.isEmpty == false) ? "NE✓" : "NE✗"
+        return "\(appId) \(flag)"
+    }
+
+    // MARK: - 状态
+
+    static func describe(_ status: NEVPNStatus) -> String {
+        switch status {
+        case .invalid: return "invalid"
+        case .disconnected: return "disconnected"
+        case .connecting: return "connecting"
+        case .connected: return "connected"
+        case .reasserting: return "reasserting"
+        case .disconnecting: return "disconnecting"
+        @unknown default: return "unknown(\(status.rawValue))"
+        }
+    }
+
+    /// 把现在能看到的真实信息拼成一块，给卡片显示用。
+    func refreshSnapshot() async {
+        var lines: [String] = []
+
+        if manager == nil {
+            let saved = (try? await NETunnelProviderManager.loadAllFromPreferences()) ?? []
+            manager = saved.first {
+                ($0.protocolConfiguration as? NETunnelProviderProtocol)?
+                    .providerBundleIdentifier == Self.resolvedProviderBundleId
+            }
+        }
+
+        if let manager {
+            lines.append("session: \(Self.describe(manager.connection.status))")
+            if let proto = manager.protocolConfiguration as? NETunnelProviderProtocol {
+                lines.append("配置里的 provider: \(proto.providerBundleIdentifier ?? "—")")
+            } else {
+                lines.append("配置: 不是 Packet Tunnel")
+            }
+            if let error = manager.connection.error {
+                lines.append("会话错误: \(error.localizedDescription)")
+            }
+        } else {
+            lines.append("session: 还没有配置")
+        }
+
+        lines.append("appex 实际 id: \(Self.resolvedProviderBundleId)")
+        if let appex = Self.appexURL {
+            let info = Bundle(url: appex)?.infoDictionary
+            let short = info?["CFBundleShortVersionString"] as? String ?? "—"
+            let build = info?["CFBundleVersion"] as? String ?? "—"
+            lines.append("appex 版本: \(short) (\(build))")
+            lines.append("appex 签名: \(Self.provisioningAppId(at: appex.appendingPathComponent("embedded.mobileprovision")))")
+        } else {
+            lines.append("appex: 不在 PlugIns 里")
+        }
+        lines.append("app 签名: \(Self.provisioningAppId(at: Bundle.main.bundleURL.appendingPathComponent("embedded.mobileprovision")))")
+
+        let vpn = NetworkStatus.vpnState()
+        if let address = vpn.tunnelAddress {
+            lines.append("隧道网卡: \(vpn.interfaceName ?? "?") \(address)")
+            lines.append(address == "10.7.9.44" ? "→ 是这一版扩展写的设置" : "→ 不是 10.7.9.44，跑的是别的扩展")
+        } else {
+            lines.append("隧道网卡: 没有")
+        }
+
+        snapshot = lines.joined(separator: "\n")
+    }
+
+    // MARK: - 管理器
 
     private func findOrMakeManager() async throws -> NETunnelProviderManager {
         if let manager { return manager }
 
+        let providerId = Self.resolvedProviderBundleId
         let saved = try await NETunnelProviderManager.loadAllFromPreferences()
         if let hit = saved.first(where: { candidate in
             (candidate.protocolConfiguration as? NETunnelProviderProtocol)?
-                .providerBundleIdentifier == Self.providerBundleId
+                .providerBundleIdentifier == providerId
         }) {
             manager = hit
             return hit
@@ -42,8 +158,8 @@ final class TunnelProbe: ObservableObject {
 
         let fresh = NETunnelProviderManager()
         let proto = NETunnelProviderProtocol()
-        proto.providerBundleIdentifier = Self.providerBundleId
-        proto.serverAddress = "10.7.0.1"
+        proto.providerBundleIdentifier = providerId
+        proto.serverAddress = Self.tunnelGateway
         fresh.protocolConfiguration = proto
         fresh.localizedDescription = "FishHUD 内嵌隧道"
         fresh.isEnabled = true
@@ -53,61 +169,108 @@ final class TunnelProbe: ObservableObject {
         return fresh
     }
 
+    // MARK: - 消息
+
     /// 问扩展要一份转发计数。卡在哪一步，看这里比猜快。
     func fetchDiagnostics() async -> String {
-        guard let manager,
-              let session = manager.connection as? NETunnelProviderSession else {
-            return "隧道会话不可用"
-        }
-        return await withCheckedContinuation { continuation in
-            do {
-                try session.sendProviderMessage(Data("stats".utf8)) { reply in
-                    guard let reply, !reply.isEmpty else {
-                        continuation.resume(returning: "扩展没回话。先把隧道停掉、再点启动，然后重新读一次；如果还是没有，多半是旧的扩展进程还占着这条 VPN 配置。")
-                        return
-                    }
-                    continuation.resume(returning: String(decoding: reply, as: UTF8.self))
-                }
-            } catch {
-                continuation.resume(returning: "发送失败：\(error.localizedDescription)")
-            }
-        }
+        let text = await send("stats")
+        await refreshSnapshot()
+        return text
     }
 
     /// 第一阶段用：只问一句 ping，看扩展活没活。
     func ping() async -> String {
-        await send("ping")
+        let text = await send("ping")
+        await refreshSnapshot()
+        return text
     }
 
+    /// 不吞错误：抛就写抛的，回 nil 就明写 nil。
     private func send(_ text: String) async -> String {
-        guard let manager,
-              let session = manager.connection as? NETunnelProviderSession else {
-            return "隧道会话不可用"
+        guard let manager else {
+            return "没有配置对象，先点启动"
         }
+        guard let session = manager.connection as? NETunnelProviderSession else {
+            return "会话不是 NETunnelProviderSession（status=\(Self.describe(manager.connection.status))）"
+        }
+
+        let statusBefore = Self.describe(manager.connection.status)
         return await withCheckedContinuation { continuation in
             do {
                 try session.sendProviderMessage(Data(text.utf8)) { reply in
-                    guard let reply, !reply.isEmpty else {
-                        continuation.resume(returning: "扩展没回话")
-                        return
+                    if let reply, !reply.isEmpty {
+                        continuation.resume(returning: String(decoding: reply, as: UTF8.self))
+                    } else if let reply {
+                        continuation.resume(returning: "reply 是空 Data（\(reply.count) 字节），发送前 status=\(statusBefore)")
+                    } else {
+                        continuation.resume(returning: "nil：没有 reply，也没有 error（发送前 status=\(statusBefore)）")
                     }
-                    continuation.resume(returning: String(decoding: reply, as: UTF8.self))
                 }
             } catch {
-                continuation.resume(returning: "发送失败：\(error.localizedDescription)")
+                continuation.resume(returning: "抛出异常：\(String(describing: error))")
             }
         }
     }
 
+    // MARK: - 试连
+
+    /// 直连 10.7.0.1:49152。连上或者被立刻拒绝，都说明隧道侧有回应；
+    /// 一直超时说明包没进隧道，或者扩展没回包。
+    func connectTest() async -> String {
+        let started = Date()
+        let host = NWEndpoint.Host(Self.tunnelGateway)
+        guard let port = NWEndpoint.Port(rawValue: Self.tunnelPort) else { return "端口写错了" }
+        let connection = NWConnection(host: host, port: port, using: .tcp)
+
+        let result: String = await withCheckedContinuation { continuation in
+            let lock = NSLock()
+            var finished = false
+
+            func finish(_ text: String) {
+                lock.lock()
+                if finished { lock.unlock(); return }
+                finished = true
+                lock.unlock()
+                connection.cancel()
+                continuation.resume(returning: text)
+            }
+
+            func elapsed() -> Int { Int(Date().timeIntervalSince(started) * 1000) }
+
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    finish("连上了（\(elapsed()) ms）")
+                case .failed(let error):
+                    finish("失败（\(elapsed()) ms）：\(error.localizedDescription)")
+                case .waiting(let error):
+                    finish("等不到（\(elapsed()) ms）：\(error.localizedDescription)")
+                default:
+                    break
+                }
+            }
+            connection.start(queue: .global(qos: .userInitiated))
+            DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
+                finish("超时：5 秒没有回应")
+            }
+        }
+
+        connectText = "试连 \(Self.tunnelGateway):\(Self.tunnelPort) → \(result)"
+        return result
+    }
+
+    // MARK: - 启停
+
     func start() async {
         phase = .preparing
         detail = "正在写入 VPN 配置"
+        connectText = nil
 
         do {
             let mgr = try await findOrMakeManager()
             mgr.isEnabled = true
             try await mgr.saveToPreferences()
-            try await mgr.loadFromPreferences()
+            await mgr.loadFromPreferences()
 
             guard let proto = mgr.protocolConfiguration as? NETunnelProviderProtocol else {
                 phase = .failed("配置类型不对")
@@ -117,13 +280,37 @@ final class TunnelProbe: ObservableObject {
 
             detail = "扩展：\(proto.providerBundleIdentifier ?? "—")"
             try mgr.connection.startVPNTunnel()
-            phase = .running
-            statusLine = "已请求启动，看系统有没有弹 VPN 提示"
+
+            // 只认 session.status 真的到 connected，不再拿「调用没报错」当已启动。
+            let deadline = Date().addingTimeInterval(20)
+            while Date() < deadline {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                let status = mgr.connection.status
+                statusLine = "session: \(Self.describe(status))"
+                if status == .connected {
+                    phase = .running
+                    statusLine = "已连上"
+                    detail = "扩展：\(proto.providerBundleIdentifier ?? "—")"
+                    await refreshSnapshot()
+                    return
+                }
+                if status == .disconnected, let error = mgr.connection.error {
+                    phase = .failed(String(describing: error))
+                    detail = "session=disconnected：\(error.localizedDescription)"
+                    await refreshSnapshot()
+                    return
+                }
+            }
+
+            phase = .failed("20 秒没到 connected")
+            detail = "session: \(Self.describe(mgr.connection.status))，没有等到 connected"
+            await refreshSnapshot()
         } catch {
             let text = String(describing: error)
             phase = .failed(text)
             detail = text
             statusLine = "起不来"
+            await refreshSnapshot()
         }
     }
 
@@ -164,6 +351,14 @@ struct TunnelProbeCard: View {
                 .lineLimit(2)
                 .truncationMode(.middle)
 
+            if !probe.snapshot.isEmpty {
+                Text(probe.snapshot)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(20)
+                    .textSelection(.enabled)
+            }
+
             if probe.phase == .running {
                 HStack(spacing: 14) {
                     Button {
@@ -185,15 +380,44 @@ struct TunnelProbeCard: View {
                         Text("读取隧道诊断")
                     }
                     .buttonStyle(.plain)
-                }
 
-                if let diagnosticsText = probe.diagnosticsText {
-                    Text(diagnosticsText)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(6)
-                        .textSelection(.enabled)
+                    Button {
+                        Task { await probe.refreshSnapshot() }
+                    } label: {
+                        Text("刷新状态")
+                    }
+                    .buttonStyle(.plain)
                 }
+            }
+
+            if let diagnosticsText = probe.diagnosticsText {
+                Text(diagnosticsText)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(8)
+                    .textSelection(.enabled)
+            }
+
+            Button {
+                Task { _ = await probe.connectTest() }
+            } label: {
+                Text("试连 10.7.0.1:49152")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+            }
+            .buttonStyle(.plain)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.primary.opacity(0.07))
+            )
+
+            if let connectText = probe.connectText {
+                Text(connectText)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
             }
 
             Button {
@@ -220,6 +444,7 @@ struct TunnelProbeCard: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard(radius: 18)
+        .task { await probe.refreshSnapshot() }
     }
 
     private var stateLabel: String {
@@ -233,7 +458,6 @@ struct TunnelProbeCard: View {
 
     private var stateColor: Color {
         switch probe.phase {
-        case .idle: return .secondary
         case .preparing: return Theme.accent
         case .running: return .green
         case .failed: return .red
