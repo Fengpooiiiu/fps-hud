@@ -167,11 +167,87 @@ final class TunnelProbe: ObservableObject {
         return grantPacketTunnel(ents) ? .granted : .missing
     }
 
+    // MARK: - 代码签名里的 entitlements
+
+    /// 从可执行文件的代码签名里读 entitlements。
+    ///
+    /// 描述文件（embedded.mobileprovision）里写着有权限，不代表实际签进程序的
+    /// entitlements 还有——有的签名工具只动签名那一层，描述文件原样留在包里。
+    /// 这里走 Mach-O 的 LC_CODE_SIGNATURE → 超级块 → type 5（XML entitlements）。
+    static func codeSignEntitlements(of executable: URL?) -> [String: Any]? {
+        guard let executable,
+              let data = try? Data(contentsOf: executable),
+              data.count >= 32 else { return nil }
+
+        func u32le(_ offset: Int) -> UInt32? {
+            guard offset >= 0, offset + 4 <= data.count else { return nil }
+            return data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }
+        }
+        func u32be(_ offset: Int) -> UInt32? {
+            guard offset >= 0, offset + 4 <= data.count else { return nil }
+            return data.withUnsafeBytes {
+                UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
+            }
+        }
+
+        guard u32le(0) == 0xFEEDFACF, let ncmds = u32le(16) else { return nil }
+        var offset = 32
+        var sigOffset: Int?
+        for _ in 0..<min(Int(ncmds), 1024) {
+            guard let cmd = u32le(offset), let cmdsize = u32le(offset + 4), cmdsize >= 8 else { return nil }
+            if cmd == 0x1D {
+                if let dataoff = u32le(offset + 8) { sigOffset = Int(dataoff) }
+                break
+            }
+            offset += Int(cmdsize)
+        }
+        guard let sigOffset, sigOffset + 12 <= data.count, u32be(sigOffset) == 0xFADE0CC0,
+              let count = u32be(sigOffset + 8) else { return nil }
+
+        for index in 0..<min(Int(count), 64) {
+            let entry = sigOffset + 12 + index * 8
+            guard let type = u32be(entry), let blobOffset = u32be(entry + 4) else { continue }
+            guard type == 5 else { continue }
+            let base = sigOffset + Int(blobOffset)
+            guard base + 8 <= data.count, u32be(base) == 0xFADE7171,
+                  let length = u32be(base + 4) else { continue }
+            let start = base + 8
+            let end = min(base + Int(length), data.count)
+            guard end > start else { continue }
+            var xml = data.subdata(in: start..<end)
+            while let last = xml.last, last == 0 { xml.removeLast() }
+            guard let parsed = try? PropertyListSerialization.propertyList(from: xml, options: [], format: nil),
+                  let dict = parsed as? [String: Any] else { continue }
+            return dict
+        }
+        return nil
+    }
+
+    private static func codeSignEntitlementCheck(executable: URL?) -> EntitlementCheck {
+        guard let ents = codeSignEntitlements(of: executable) else { return .unknown }
+        return grantPacketTunnel(ents) ? .granted : .missing
+    }
+
+    /// 代码签名里的 Network Extension 权限（真正决定系统让不让开 VPN 的那份）。
     static var appEntitlement: EntitlementCheck {
-        entitlementCheck(in: Bundle.main)
+        let check = codeSignEntitlementCheck(executable: Bundle.main.executableURL)
+        if check != .unknown { return check }
+        return entitlementCheck(in: Bundle.main)
     }
 
     static var extensionEntitlement: EntitlementCheck {
+        guard let appex = bundledAppexURL, let ext = Bundle(url: appex) else { return .unknown }
+        let check = codeSignEntitlementCheck(executable: ext.executableURL)
+        if check != .unknown { return check }
+        return entitlementCheck(in: ext)
+    }
+
+    /// 描述文件里的权限（诊断里跟代码签名对照用）。
+    static var appProfileEntitlement: EntitlementCheck {
+        entitlementCheck(in: Bundle.main)
+    }
+
+    static var extensionProfileEntitlement: EntitlementCheck {
         guard let appex = bundledAppexURL, let ext = Bundle(url: appex) else { return .unknown }
         return entitlementCheck(in: ext)
     }
@@ -244,6 +320,12 @@ final class TunnelProbe: ObservableObject {
                     raw: raw)
             case 2, 3:
                 return notStartedFailure(raw: raw)
+            case 5:
+                return Failure(
+                    kind: .notAllowed,
+                    title: "连接失败",
+                    detail: "系统没允许保存 VPN 配置（NEVPNErrorDomain 5）。\n多半是签名缺 Network Extension 权限，或者 FishHUDTunnel 扩展没签好；\n要是以前留下的旧配置，去 设置 → 通用 → VPN 与设备管理 删掉 FishHUD 那条再试。",
+                    raw: raw)
             default:
                 break
             }

@@ -16,6 +16,7 @@ struct ContentView: View {
 
     @State private var showAppList = false
     @State private var showGuide = false
+    @State private var showDiagnostics = false
     @State private var showIntro = true
     @State private var copiedTunnelDiag = false
     @State private var showTunnelModeDialog = false
@@ -94,6 +95,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showAppList) { appListSheet }
         .sheet(isPresented: $showGuide) { guideSheet }
+        .sheet(isPresented: $showDiagnostics) {
+            OverallDiagnosticsView().environmentObject(model)
+        }
         .sheet(item: $shareFile) { file in
             ActivityView(items: [file.url])
         }
@@ -150,6 +154,18 @@ struct ContentView: View {
                 Image(systemName: dayMode ? "moon.stars.fill" : "sun.max.fill")
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(dayMode ? .primary : Theme.accent)
+                    .frame(width: 38, height: 38)
+            }
+            .buttonStyle(.plain)
+            .glassCard(radius: 19)
+
+            Button {
+                Haptics.light()
+                showDiagnostics = true
+            } label: {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.secondary)
                     .frame(width: 38, height: 38)
             }
             .buttonStyle(.plain)
@@ -483,6 +499,14 @@ struct ContentView: View {
                     Task { await model.refreshApps() }
                 } label: {
                     smallButton("刷新列表", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    Haptics.light()
+                    showDiagnostics = true
+                } label: {
+                    smallButton("诊断", systemImage: "waveform.path.ecg")
                 }
                 .buttonStyle(.plain)
             }
