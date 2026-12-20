@@ -1,4 +1,4 @@
-# FishHUD 2.6.0
+# FishHUD 2.6.1
 
 一页启动器：在 iPad 上给《和平精英》带起苹果官方的 Metal 帧率面板（`MTL_HUD_ENABLED`），不接电脑、不越狱。
 
@@ -27,7 +27,9 @@
 
 ## 签名要求
 
-自己签名时，描述文件必须带 **Network Extension**（`packet-tunnel-provider`）权限，主 App 和 FishHUDTunnel 扩展都要有。免费 Apple ID、普通发布证书签不出这个权限，装上也连不上（症状是「添加 VPN 配置」不弹、隧道一直未连）。隧道连不上时 App 里会显示具体原因，点「复制诊断」可以把信息发回来。
+自己签名时，描述文件必须带 **Network Extension**（`packet-tunnel-provider`）权限，主 App 和 FishHUDTunnel 扩展都要有。免费 Apple ID、普通发布证书签不出这个权限。
+
+没有这个权限的包，可以走 **WireGuard** 这条路：点隧道状态灯把方式选成「自动」（或「WireGuard」），App 会生成本地回环配置 `FishHUD.conf`，用「导出配置」交给 WireGuard App 导入并连接。WireGuard 那条隧道的对端是 App 自己在 `127.0.0.1:51821` 实现的（Rust 的 `wg_loopback`），同样只做地址镜像，功能跟内置隧道一样。iOS 的 App Store 在国区没有 WireGuard，可以换美区账号下载，或试 AmneziaWG。隧道连不上时 App 里会显示具体原因，点「复制诊断」可以把信息发回来。
 
 ## 构建
 

@@ -10,6 +10,7 @@ mod launch;
 mod logging;
 mod pairing;
 mod tunnel;
+mod wg_loopback;
 
 use std::ffi::{c_char, c_void};
 use std::net::IpAddr;
@@ -325,6 +326,43 @@ pub unsafe extern "C" fn mh_screenshot(
         }
         run_async(crate::launch::screenshot(&path, &dest))
     })
+}
+
+// ---------------------------------------------------------------------------
+// WireGuard 回环对端（没有 Network Extension 权限时借 WireGuard App 的隧道）
+// ---------------------------------------------------------------------------
+
+/// 启动 WireGuard 回环对端（幂等）。0 成功，1 失败（原因看 `mh_loopback_error`）。
+#[no_mangle]
+pub extern "C" fn mh_loopback_start() -> i32 {
+    match crate::wg_loopback::start() {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
+
+/// 停止 WireGuard 回环对端，释放端口。
+#[no_mangle]
+pub extern "C" fn mh_loopback_stop() {
+    crate::wg_loopback::stop();
+}
+
+/// 交给 WireGuard App 导入的配置文本（调用方用 `mh_string_free` 释放）。
+#[no_mangle]
+pub extern "C" fn mh_loopback_config() -> *mut c_char {
+    cstr(crate::wg_loopback::config_text())
+}
+
+/// 最近一次错误；正常时是空串（调用方用 `mh_string_free` 释放）。
+#[no_mangle]
+pub extern "C" fn mh_loopback_error() -> *mut c_char {
+    cstr(crate::wg_loopback::last_error())
+}
+
+/// 最近一次有数据反射的 Unix 时间；0 表示还没收到过。
+#[no_mangle]
+pub extern "C" fn mh_loopback_last_packet() -> u64 {
+    crate::wg_loopback::last_packet_unix()
 }
 
 // ---------------------------------------------------------------------------

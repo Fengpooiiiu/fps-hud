@@ -7,6 +7,10 @@ import SwiftUI
 /// 扩展里不实现 TCP，只做地址镜像（做法取自 LocalDevVPN）：
 /// 隧道里只放 10.7.0.1/32，设备地址 10.7.1.1，收到的包把源/目的 IP 对调写回去，
 /// 剩下的握手、序列号、重传全交给系统的 TCP 栈。
+///
+/// 免费证书签的包没有 Network Extension 权限，内嵌隧道起不来；这时可以走
+/// WireGuard 那条：App 把一条 WireGuard 配置交给 WireGuard App 导入并打开，
+/// Rust 那边在 127.0.0.1:51821 当对端做同样的地址镜像。
 @MainActor
 final class TunnelProbe: ObservableObject {
 
@@ -17,6 +21,23 @@ final class TunnelProbe: ObservableObject {
         case preparing
         case running
         case failed(String)
+        /// 没有内置隧道权限、WireGuard 隧道又没开：显示 WireGuard 引导卡。
+        case needsWireGuard
+    }
+
+    /// 隧道方式：自动（有权限用内置，没有用 WireGuard）/ 内置 / WireGuard。
+    enum TunnelMode: String, CaseIterable, Equatable {
+        case auto
+        case bundled
+        case wireguard
+
+        var title: String {
+            switch self {
+            case .auto: return "自动"
+            case .bundled: return "内置隧道"
+            case .wireguard: return "WireGuard"
+            }
+        }
     }
 
     /// 一次失败的原因：短标题给状态灯，详细说明给用户看，raw 留给「复制诊断」。
@@ -44,6 +65,8 @@ final class TunnelProbe: ObservableObject {
         case unknown = "未知"
     }
 
+    static let modeDefaultsKey = "tunnelMode"
+
     /// 扩展 bundle id 的兜底值。实际用 `resolvedProviderBundleId`，因为全能签
     /// 重签名有可能改写 bundle id，写死的话会指到一条根本不存在的扩展。
     static let fallbackProviderBundleId = "com.fishhud.hud.tunnel"
@@ -52,13 +75,45 @@ final class TunnelProbe: ObservableObject {
     @Published private(set) var failure: Failure?
     @Published private(set) var detail: String = "还没连过"
     @Published private(set) var address: String?
+    @Published var mode: TunnelMode {
+        didSet {
+            UserDefaults.standard.set(mode.rawValue, forKey: Self.modeDefaultsKey)
+        }
+    }
 
     private var manager: NETunnelProviderManager?
     private var rawError: String = "—"
+    private var loopbackError: String = ""
+
+    private init() {
+        let raw = UserDefaults.standard.string(forKey: Self.modeDefaultsKey) ?? ""
+        mode = TunnelMode(rawValue: raw) ?? .auto
+    }
 
     var isRunning: Bool {
         if case .running = phase { return true }
         return false
+    }
+
+    /// 自动：缺 Network Extension 权限走 WireGuard，其余走内置隧道。
+    var effectiveMode: TunnelMode {
+        switch mode {
+        case .auto:
+            return Self.lacksNetworkExtension ? .wireguard : .bundled
+        case .bundled, .wireguard:
+            return mode
+        }
+    }
+
+    static var lacksNetworkExtension: Bool {
+        appEntitlement == .missing || extensionEntitlement == .missing
+    }
+
+    /// WireGuard 那条隧道开没开：utun 上有 10.7.x 的地址就是开着。
+    static var wireGuardTunnelAddress: String? {
+        guard let address = NetworkStatus.vpnState().tunnelAddress,
+              address.hasPrefix("10.7.") else { return nil }
+        return address
     }
 
     // MARK: - 签名自检
@@ -140,7 +195,7 @@ final class TunnelProbe: ObservableObject {
         Failure(
             kind: .missingEntitlement,
             title: "缺 VPN 权限",
-            detail: "隧道开不了：这个安装包的签名没有 VPN 隧道权限（Network Extension）。自己用普通证书或免费 Apple ID 签的包，多半都是这个原因，去设置里删 VPN 配置也没用。\n解决：用带 Network Extension（packet-tunnel-provider）权限的描述文件重新签名，主 App 和 FishHUDTunnel 扩展都要签上。",
+            detail: "隧道开不了：这个安装包的签名没有 VPN 隧道权限（Network Extension）。自己用普通证书或免费 Apple ID 签的包，多半都是这个原因，去设置里删 VPN 配置也没用。\n解决：用带 Network Extension（packet-tunnel-provider）权限的描述文件重新签名，主 App 和 FishHUDTunnel 扩展都要签上；或者把隧道方式改成 WireGuard。",
             raw: raw)
     }
 
@@ -220,6 +275,11 @@ final class TunnelProbe: ObservableObject {
     }
 
     func refresh() async {
+        if effectiveMode == .wireguard {
+            refreshWireGuard()
+            return
+        }
+
         if manager == nil {
             let saved = (try? await NETunnelProviderManager.loadAllFromPreferences()) ?? []
             manager = saved.first {
@@ -259,6 +319,27 @@ final class TunnelProbe: ObservableObject {
         }
     }
 
+    /// WireGuard 模式下的状态：对端在跑没跑、WireGuard 隧道开没开。
+    private func refreshWireGuard() {
+        if let error = Bridge.loopbackStart() {
+            loopbackError = error
+        } else {
+            loopbackError = ""
+        }
+
+        if let wgAddress = Self.wireGuardTunnelAddress {
+            phase = .running
+            failure = nil
+            rawError = "—"
+            address = wgAddress
+            detail = "地址镜像 \(wgAddress)"
+        } else {
+            failure = nil
+            phase = .needsWireGuard
+            detail = "用 WireGuard 连"
+        }
+    }
+
     // MARK: - 管理器
 
     private func findOrMakeManager() async throws -> NETunnelProviderManager {
@@ -294,6 +375,12 @@ final class TunnelProbe: ObservableObject {
         failure = nil
         rawError = "—"
         detail = "正在检查签名"
+
+        // 隧道方式：WireGuard（或自动且缺权限）走 WireGuard 那条路。
+        if effectiveMode == .wireguard {
+            refreshWireGuard()
+            return
+        }
 
         if let pre = Self.preflightFailure() {
             fail(pre)
@@ -369,12 +456,18 @@ final class TunnelProbe: ObservableObject {
             stage = "failed"
         } else if phase == .preparing {
             stage = "preparing"
+        } else if phase == .needsWireGuard {
+            stage = "needs-wireguard"
         } else {
             stage = "idle"
         }
+        let wgAddress = Self.wireGuardTunnelAddress ?? "—"
         return """
         FishHUD \(DeviceInfo.appVersion)
         机型: \(DeviceInfo.machine) · 系统: iPadOS \(DeviceInfo.systemVersion)
+        隧道方式: \(mode.title)（生效：\(effectiveMode.title)）
+        WireGuard 隧道地址: \(wgAddress)
+        本地对端: \(loopbackError.isEmpty ? "正常" : loopbackError)
         隧道扩展: \(Self.resolvedProviderBundleId)（包内：\(appex)）
         NE 权限: \(ent)（packet-tunnel-provider）
         阶段: \(stage)

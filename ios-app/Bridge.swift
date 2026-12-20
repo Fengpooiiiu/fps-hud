@@ -50,6 +50,35 @@ enum Bridge {
         mh_clear_route()
     }
 
+    // MARK: - WireGuard 回环对端
+
+    /// 启动本地 WireGuard 对端（幂等）。返回 nil 表示成功，否则是错误文本。
+    static func loopbackStart() -> String? {
+        let rc = mh_loopback_start()
+        if rc == 0 { return nil }
+        return loopbackError.isEmpty ? "loopback start failed (rc=\(rc))" : loopbackError
+    }
+
+    static func loopbackStop() {
+        mh_loopback_stop()
+    }
+
+    static var loopbackConfig: String {
+        guard let raw = mh_loopback_config() else { return "" }
+        defer { mh_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    static var loopbackError: String {
+        guard let raw = mh_loopback_error() else { return "" }
+        defer { mh_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    static var loopbackLastPacket: UInt64 {
+        mh_loopback_last_packet()
+    }
+
     /// Marketing version of the installed bundle, e.g. `1.5.3`. Shown in the UI
     /// so a stale install is obvious at a glance - diagnosing a bug against the
     /// wrong build wastes everyone's time.

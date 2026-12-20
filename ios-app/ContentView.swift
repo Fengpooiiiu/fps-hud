@@ -18,6 +18,10 @@ struct ContentView: View {
     @State private var showGuide = false
     @State private var showIntro = true
     @State private var copiedTunnelDiag = false
+    @State private var showTunnelModeDialog = false
+    @State private var shareFile: SharedFile?
+    /// 隧道卡片（失败卡 / WireGuard 引导卡）被用户点 ✕ 收起来了没有；记住。
+    @AppStorage("tunnelCardDismissed") private var tunnelCardDismissed = false
     /// 启动进度：连隧道 0.35 → 注入 0.55 → 爬升到 0.75 → 成功满格。
     @State private var progress: Double = 0
 
@@ -90,6 +94,23 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showAppList) { appListSheet }
         .sheet(isPresented: $showGuide) { guideSheet }
+        .sheet(item: $shareFile) { file in
+            ActivityView(items: [file.url])
+        }
+        .confirmationDialog("隧道方式", isPresented: $showTunnelModeDialog, titleVisibility: .visible) {
+            Button("重试连接") {
+                tunnelCardDismissed = false
+                Task { await probe.autoStart() }
+            }
+            ForEach(TunnelProbe.TunnelMode.allCases, id: \.rawValue) { option in
+                Button(option == probe.mode ? "\(option.title)（当前）" : option.title) {
+                    selectTunnelMode(option)
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("有 VPN 权限的包走内置隧道；没有权限（免费证书签的）走 WireGuard。")
+        }
     }
 
     private var page: some View {
@@ -156,21 +177,13 @@ struct ContentView: View {
             HStack(spacing: 10) {
                 Button {
                     Haptics.light()
-                    Task {
-                        if probe.isRunning {
-                            await probe.refresh()
-                        } else {
-                            await probe.autoStart()
-                        }
-                    }
+                    tunnelCardDismissed = false
+                    showTunnelModeDialog = true
+                    Task { await probe.autoStart() }
                 } label: {
                     statusChip(
                         title: probe.isRunning ? "隧道已连" : (probe.failure != nil ? "隧道失败" : "隧道未连"),
-                        detail: probe.isRunning
-                            ? (probe.address ?? "10.7.1.1")
-                            : (probe.phase == .preparing
-                               ? "正在连接"
-                               : (probe.failure?.title ?? "点这里连上隧道")),
+                        detail: tunnelStatusDetail,
                         good: probe.isRunning
                     )
                 }
@@ -191,10 +204,54 @@ struct ContentView: View {
                 .buttonStyle(.plain)
             }
 
-            if let failure = probe.failure, !probe.isRunning {
-                tunnelFailureCard(failure)
+            if !tunnelCardDismissed {
+                if probe.phase == .needsWireGuard {
+                    wireGuardGuideCard
+                } else if let failure = probe.failure, !probe.isRunning {
+                    tunnelFailureCard(failure)
+                }
             }
         }
+    }
+
+    private var tunnelStatusDetail: String {
+        if probe.isRunning { return probe.address ?? "10.7.1.1" }
+        if probe.phase == .preparing { return "正在连接" }
+        if probe.phase == .needsWireGuard { return "用 WireGuard 连" }
+        if let failure = probe.failure { return failure.title }
+        return "点这里连上隧道"
+    }
+
+    private func selectTunnelMode(_ mode: TunnelProbe.TunnelMode) {
+        guard mode != probe.mode else { return }
+        Haptics.light()
+        probe.mode = mode
+        tunnelCardDismissed = false
+        Task { await probe.autoStart() }
+    }
+
+    private func copyTunnelDiagnostics() {
+        Haptics.light()
+        UIPasteboard.general.string = probe.diagnosticsText
+        copiedTunnelDiag = true
+        Task {
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            copiedTunnelDiag = false
+        }
+    }
+
+    private func closeTunnelCardButton() -> some View {
+        Button {
+            Haptics.light()
+            tunnelCardDismissed = true
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(4)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     /// 隧道失败时把原因摆出来，别让人只看到「未连」。
@@ -207,6 +264,7 @@ struct ContentView: View {
                 Text(failure.title)
                     .font(.system(size: 13, weight: .semibold))
                 Spacer(minLength: 0)
+                closeTunnelCardButton()
             }
             Text(failure.detail)
                 .font(.system(size: 11.5))
@@ -215,13 +273,7 @@ struct ContentView: View {
                 .textSelection(.enabled)
             HStack(spacing: 8) {
                 Button {
-                    Haptics.light()
-                    UIPasteboard.general.string = probe.diagnosticsText
-                    copiedTunnelDiag = true
-                    Task {
-                        try? await Task.sleep(nanoseconds: 1_600_000_000)
-                        copiedTunnelDiag = false
-                    }
+                    copyTunnelDiagnostics()
                 } label: {
                     smallButton(copiedTunnelDiag ? "已复制" : "复制诊断",
                                 systemImage: copiedTunnelDiag ? "checkmark" : "doc.on.doc")
@@ -240,6 +292,109 @@ struct ContentView: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard(radius: 16)
+    }
+
+    /// 没有 VPN 权限（免费证书签的包）：引导走 WireGuard，功能跟内置隧道一样。
+    private var wireGuardGuideCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.warn)
+                Text("这个包没有 VPN 权限")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 0)
+                closeTunnelCardButton()
+            }
+            Text("用免费证书签的包没有 VPN 隧道权限，内置隧道用不了。装 WireGuard，走同一条本地回环隧道，功能一样。")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            guideStep(1, "装 WireGuard（美区 App Store，推荐）", actionTitle: "安装") {
+                openWireGuardStore()
+            }
+            Text("国区搜不到 WireGuard 的话，可以先试 AmneziaWG。")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 32)
+
+            guideStep(2, "把配置导入 WireGuard", actionTitle: "导出配置") {
+                exportWireGuardConfig()
+            }
+            guideStep(3, "在 WireGuard 里打开连接", actionTitle: nil, action: nil)
+
+            Text("连上后切回 FishHUD 会自动检查；没变就点一下上面的隧道状态灯重试；还不行就把 FishHUD 从后台划掉重新打开。")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                Button {
+                    copyTunnelDiagnostics()
+                } label: {
+                    smallButton(copiedTunnelDiag ? "已复制" : "复制诊断",
+                                systemImage: copiedTunnelDiag ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    Haptics.light()
+                    Task { await probe.autoStart() }
+                } label: {
+                    smallButton("重试", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(radius: 18)
+    }
+
+    @ViewBuilder
+    private func guideStep(_ index: Int, _ text: String, actionTitle: String?, action: (() -> Void)?) -> some View {
+        HStack(spacing: 10) {
+            Text("\(index)")
+                .font(.system(size: 12, weight: .bold, design: .rounded))
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(Theme.accent.opacity(0.88)))
+                .foregroundStyle(.white)
+            Text(text)
+                .font(.system(size: 13))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if let actionTitle, let action {
+                Button(action: action) {
+                    Text(actionTitle)
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .glassCard(radius: 11)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func openWireGuardStore() {
+        Haptics.light()
+        if let url = URL(string: "https://apps.apple.com/app/wireguard/id1441195209") {
+            UIApplication.shared.open(url)
+        }
+    }
+
+    private func exportWireGuardConfig() {
+        Haptics.light()
+        let text = Bridge.loopbackConfig
+        guard !text.isEmpty else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("FishHUD.conf")
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            shareFile = SharedFile(url: url)
+        } catch {
+            LogCenter.shared.append("[app] write FishHUD.conf failed: \(error.localizedDescription)")
+        }
     }
 
     private func statusChip(title: String, detail: String, good: Bool) -> some View {
@@ -437,7 +592,7 @@ struct ContentView: View {
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(.secondary.opacity(0.35))
                 .padding(.top, 2)
-            Text("QQ 群：待建")
+            Text("QQ 群：1132412980")
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(.secondary.opacity(0.35))
             Text("github.com/Fengpooiiiu/fps-hud")
@@ -534,7 +689,7 @@ struct ContentView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     step(1, "开开发者模式", "设置 → 隐私与安全性 → 开发者模式，打开后重启一次。")
-                    step(2, "连上回环 VPN", "装 LocalDevVPN，打开点连接。它只转发本机端口，数据不出设备。")
+                    step(2, "连上隧道", "打开 FishHUD，隧道会自己连上（第一次会弹「添加 VPN 配置」，点允许）。如果这个包没有 VPN 权限（免费证书签的），点隧道状态灯选 WireGuard：装 WireGuard，导出配置导入，在里面点连接。")
                     step(3, "配对", "点上面「未配对」那张卡，然后去 设置 → 隐私与安全性 → 开发者模式 → 与 MetalHUD 配对，把 App 里的 6 位 PIN 填进去。")
                     step(4, "启动", "回到这一页，点「启动 和平精英」，面板会跟着游戏一起出来。")
                     Text("面板是苹果 Metal 运行时自己画的，报的是画面实际呈现的帧率，不是估出来的。")
@@ -580,4 +735,21 @@ struct PressScaleStyle: ButtonStyle {
             .opacity(configuration.isPressed ? 0.92 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
+}
+
+/// 分享面板里的一份文件（WireGuard 配置）。
+struct SharedFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+/// 系统分享面板：把 FishHUD.conf 交给 WireGuard 导入。
+struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

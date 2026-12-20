@@ -107,6 +107,25 @@ int32_t mh_screenshot(const char *pairing_path,
                       char **out,
                       char **err);
 
+// ---------------------------------------------------------------------------
+// WireGuard 回环对端（没有 Network Extension 权限时借 WireGuard App 的隧道）
+// ---------------------------------------------------------------------------
+
+/// 启动本地 WireGuard 回环对端（幂等）。返回 0 成功，1 失败（原因看 mh_loopback_error）。
+int32_t mh_loopback_start(void);
+
+/// 停止对端，释放端口。
+void mh_loopback_stop(void);
+
+/// 给 WireGuard App 导入的配置文本。调用方用 mh_string_free() 释放。
+char *mh_loopback_config(void);
+
+/// 最近一次错误；正常时是空串。调用方用 mh_string_free() 释放。
+char *mh_loopback_error(void);
+
+/// 最近一次反射数据包的 Unix 时间；0 表示还没收到过。
+uint64_t mh_loopback_last_packet(void);
+
 #ifdef __cplusplus
 }
 #endif
