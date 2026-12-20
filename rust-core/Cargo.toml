@@ -1,6 +1,6 @@
 [package]
 name = "metalhud_ffi"
-version = "0.1.0"
+version = "2.6.1"
 edition = "2021"
 description = "C FFI shim that talks to an iOS device over a RemotePairing/RSD tunnel and launches App Store apps with MTL_HUD_ENABLED injected"
 
