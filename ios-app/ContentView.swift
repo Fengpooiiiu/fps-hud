@@ -17,6 +17,7 @@ struct ContentView: View {
     @State private var showAppList = false
     @State private var showGuide = false
     @State private var showIntro = true
+    @State private var copiedTunnelDiag = false
     /// 启动进度：连隧道 0.35 → 注入 0.55 → 爬升到 0.75 → 成功满格。
     @State private var progress: Double = 0
 
@@ -151,41 +152,94 @@ struct ContentView: View {
     // MARK: - 两个状态
 
     private var statusRow: some View {
-        HStack(spacing: 10) {
-            Button {
-                Haptics.light()
-                Task {
-                    if probe.isRunning {
-                        await probe.refresh()
-                    } else {
-                        await probe.autoStart()
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    Haptics.light()
+                    Task {
+                        if probe.isRunning {
+                            await probe.refresh()
+                        } else {
+                            await probe.autoStart()
+                        }
                     }
+                } label: {
+                    statusChip(
+                        title: probe.isRunning ? "隧道已连" : (probe.failure != nil ? "隧道失败" : "隧道未连"),
+                        detail: probe.isRunning
+                            ? (probe.address ?? "10.7.1.1")
+                            : (probe.phase == .preparing
+                               ? "正在连接"
+                               : (probe.failure?.title ?? "点这里连上隧道")),
+                        good: probe.isRunning
+                    )
                 }
-            } label: {
-                statusChip(
-                    title: probe.isRunning ? "隧道已连" : "隧道未连",
-                    detail: probe.isRunning
-                        ? (probe.address ?? "10.7.1.1")
-                        : (probe.phase == .preparing ? "正在连接" : "点这里连上隧道"),
-                    good: probe.isRunning
-                )
-            }
-            .buttonStyle(.plain)
+                .buttonStyle(.plain)
 
-            Button {
-                Haptics.light()
-                if !model.isPaired && !pairing.running { model.startPairing() }
-            } label: {
-                statusChip(
-                    title: model.isPaired ? "已配对" : (pairing.running ? "配对中" : "未配对"),
-                    detail: model.isPaired
-                        ? "配对记录已保存"
-                        : (pairing.running ? "PIN \(pairing.pin ?? "…")" : "点这里开始配对"),
-                    good: model.isPaired
-                )
+                Button {
+                    Haptics.light()
+                    if !model.isPaired && !pairing.running { model.startPairing() }
+                } label: {
+                    statusChip(
+                        title: model.isPaired ? "已配对" : (pairing.running ? "配对中" : "未配对"),
+                        detail: model.isPaired
+                            ? "配对记录已保存"
+                            : (pairing.running ? "PIN \(pairing.pin ?? "…")" : "点这里开始配对"),
+                        good: model.isPaired
+                    )
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+
+            if let failure = probe.failure, !probe.isRunning {
+                tunnelFailureCard(failure)
+            }
         }
+    }
+
+    /// 隧道失败时把原因摆出来，别让人只看到「未连」。
+    private func tunnelFailureCard(_ failure: TunnelProbe.Failure) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.warn)
+                Text(failure.title)
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 0)
+            }
+            Text(failure.detail)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            HStack(spacing: 8) {
+                Button {
+                    Haptics.light()
+                    UIPasteboard.general.string = probe.diagnosticsText
+                    copiedTunnelDiag = true
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_600_000_000)
+                        copiedTunnelDiag = false
+                    }
+                } label: {
+                    smallButton(copiedTunnelDiag ? "已复制" : "复制诊断",
+                                systemImage: copiedTunnelDiag ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    Haptics.light()
+                    Task { await probe.autoStart() }
+                } label: {
+                    smallButton("重试", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(radius: 16)
     }
 
     private func statusChip(title: String, detail: String, good: Bool) -> some View {

@@ -19,32 +19,195 @@ final class TunnelProbe: ObservableObject {
         case failed(String)
     }
 
+    /// 一次失败的原因：短标题给状态灯，详细说明给用户看，raw 留给「复制诊断」。
+    struct Failure: Equatable {
+        enum Kind: String {
+            case missingEntitlement = "missing-entitlement"
+            case missingExtension = "missing-extension"
+            case notAllowed = "not-allowed"
+            case notStarted = "not-started"
+            case timeout = "timeout"
+            case other = "other"
+        }
+
+        let kind: Kind
+        let title: String
+        let detail: String
+        let raw: String
+    }
+
+    /// 描述文件里能不能看到 Network Extension 权限。读不到描述文件时是 unknown，
+    /// 不是「没有」——unknown 不能拿来拦人。
+    enum EntitlementCheck: String, Equatable {
+        case granted = "有"
+        case missing = "无"
+        case unknown = "未知"
+    }
+
     /// 扩展 bundle id 的兜底值。实际用 `resolvedProviderBundleId`，因为全能签
     /// 重签名有可能改写 bundle id，写死的话会指到一条根本不存在的扩展。
     static let fallbackProviderBundleId = "com.fishhud.hud.tunnel"
 
     @Published private(set) var phase: Phase = .idle
+    @Published private(set) var failure: Failure?
     @Published private(set) var detail: String = "还没连过"
     @Published private(set) var address: String?
 
     private var manager: NETunnelProviderManager?
+    private var rawError: String = "—"
 
     var isRunning: Bool {
         if case .running = phase { return true }
         return false
     }
 
+    // MARK: - 签名自检
+
+    /// 包里那个 appex。重签名时扩展要是没签进去，就找不到。
+    static var bundledAppexURL: URL? {
+        guard let url = Bundle.main.builtInPlugInsURL,
+              let items = try? FileManager.default.contentsOfDirectory(
+                at: url, includingPropertiesForKeys: nil) else { return nil }
+        return items.first { $0.pathExtension == "appex" }
+    }
+
     /// 安装后的 appex 真实 CFBundleIdentifier，读不到才退回硬编码。
     static var resolvedProviderBundleId: String {
-        if let url = Bundle.main.builtInPlugInsURL,
-           let items = try? FileManager.default.contentsOfDirectory(
-                at: url, includingPropertiesForKeys: nil),
-           let appex = items.first(where: { $0.pathExtension == "appex" }),
+        if let appex = bundledAppexURL,
            let info = Bundle(url: appex),
            let id = info.bundleIdentifier {
             return id
         }
         return fallbackProviderBundleId
+    }
+
+    /// 重签名后的包里有 embedded.mobileprovision，里面嵌着一段 XML plist，
+    /// 截出来解析就能看到这次签名给的 Entitlements。
+    private static func profileEntitlements(in bundle: Bundle) -> [String: Any]? {
+        guard let url = bundle.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url),
+              let start = data.range(of: Data("<plist".utf8)),
+              let end = data.range(of: Data("</plist>".utf8), options: .backwards),
+              start.lowerBound < end.upperBound else { return nil }
+        let slice = data[start.lowerBound..<end.upperBound]
+        guard let parsed = try? PropertyListSerialization.propertyList(
+            from: Data(slice), options: [], format: nil),
+              let plist = parsed as? [String: Any] else { return nil }
+        return plist["Entitlements"] as? [String: Any]
+    }
+
+    private static func grantPacketTunnel(_ entitlements: [String: Any]) -> Bool {
+        let key = "com.apple.developer.networking.networkextension"
+        if let list = entitlements[key] as? [String] {
+            return list.contains { $0.hasPrefix("packet-tunnel-provider") }
+        }
+        if let text = entitlements[key] as? String {
+            return text.contains("packet-tunnel-provider")
+        }
+        return false
+    }
+
+    private static func entitlementCheck(in bundle: Bundle) -> EntitlementCheck {
+        guard let ents = profileEntitlements(in: bundle) else { return .unknown }
+        return grantPacketTunnel(ents) ? .granted : .missing
+    }
+
+    static var appEntitlement: EntitlementCheck {
+        entitlementCheck(in: Bundle.main)
+    }
+
+    static var extensionEntitlement: EntitlementCheck {
+        guard let appex = bundledAppexURL, let ext = Bundle(url: appex) else { return .unknown }
+        return entitlementCheck(in: ext)
+    }
+
+    /// 建 VPN 配置之前先查两样一定会让打开失败的东西：
+    /// 包里有没有 appex、描述文件里有没有 Network Extension 权限。
+    private static func preflightFailure() -> Failure? {
+        guard bundledAppexURL != nil else {
+            return missingExtensionFailure(raw: "appex missing")
+        }
+        if appEntitlement == .missing || extensionEntitlement == .missing {
+            return missingEntitlementFailure(
+                raw: "app=\(appEntitlement.rawValue) ext=\(extensionEntitlement.rawValue)")
+        }
+        return nil
+    }
+
+    // MARK: - 失败说明
+
+    private static func missingEntitlementFailure(raw: String) -> Failure {
+        Failure(
+            kind: .missingEntitlement,
+            title: "缺 VPN 权限",
+            detail: "隧道开不了：这个安装包的签名没有 VPN 隧道权限（Network Extension）。自己用普通证书或免费 Apple ID 签的包，多半都是这个原因，去设置里删 VPN 配置也没用。\n解决：用带 Network Extension（packet-tunnel-provider）权限的描述文件重新签名，主 App 和 FishHUDTunnel 扩展都要签上。",
+            raw: raw)
+    }
+
+    private static func missingExtensionFailure(raw: String) -> Failure {
+        Failure(
+            kind: .missingExtension,
+            title: "缺隧道扩展",
+            detail: "隧道开不了：安装包里没有 FishHUDTunnel 扩展，或者扩展没签上名。\n解决：重新签名时把扩展一起签上，并用扩展对应的 App ID / 描述文件；删 VPN 配置解决不了这个问题。",
+            raw: raw)
+    }
+
+    private static func notStartedFailure(raw: String) -> Failure {
+        Failure(
+            kind: .notStarted,
+            title: "没起来",
+            detail: "VPN 配置建好了，但隧道没启动起来。\n先试：设置 → 通用 → VPN 与设备管理 → 删掉 FishHUD 那条 → 回 FishHUD 点隧道状态重试。\n还不行，多半是签名缺 VPN 权限或扩展没签好，需要重新签名。",
+            raw: raw)
+    }
+
+    private static func timeoutFailure(raw: String) -> Failure {
+        Failure(
+            kind: .timeout,
+            title: "连接超时",
+            detail: "20 秒内没连上。\n先试：设置 → 通用 → VPN 与设备管理 → 删掉 FishHUD 那条 → 回 FishHUD 点隧道状态重试。\n还不行，多半是签名缺 VPN 权限或扩展没签好，需要重新签名。",
+            raw: raw)
+    }
+
+    private static func failure(for error: Error) -> Failure {
+        let ns = error as NSError
+        let raw = "\(ns.domain) \(ns.code): \(ns.localizedDescription)"
+
+        // 签名缺权限时，saveToPreferences 常报 NEVPNErrorDomain 1 或 POSIX EPERM，先按自检归类。
+        if appEntitlement == .missing || extensionEntitlement == .missing {
+            return missingEntitlementFailure(raw: raw)
+        }
+        if bundledAppexURL == nil {
+            return missingExtensionFailure(raw: raw)
+        }
+        if ns.domain == "NEVPNErrorDomain" {
+            switch ns.code {
+            case 1, 4:
+                return Failure(
+                    kind: .notAllowed,
+                    title: "没被允许",
+                    detail: "系统没有允许添加 VPN 配置（第一次弹出“添加 VPN 配置”时点了不允许）。\n处理：去 设置 → 通用 → VPN 与设备管理 看有没有 FishHUD 的配置，有就删掉，再回 FishHUD 点隧道状态重试。\n要是从来没弹过那个提示，多半是签名缺 VPN 权限，需要换带权限的描述文件重签。",
+                    raw: raw)
+            case 2, 3:
+                return notStartedFailure(raw: raw)
+            default:
+                break
+            }
+        }
+        if ns.domain == NSPOSIXErrorDomain && (ns.code == 1 || ns.code == 13) {
+            return missingEntitlementFailure(raw: raw)
+        }
+        return Failure(
+            kind: .other,
+            title: "连接失败",
+            detail: "连不上（错误：\(ns.domain) \(ns.code)）。点『复制诊断』把信息发给开发者。",
+            raw: raw)
+    }
+
+    private func fail(_ failure: Failure) {
+        self.failure = failure
+        self.detail = failure.title
+        self.rawError = failure.raw
+        self.phase = .failed(failure.title)
     }
 
     // MARK: - 状态
@@ -76,6 +239,8 @@ final class TunnelProbe: ObservableObject {
         switch manager.connection.status {
         case .connected:
             phase = .running
+            failure = nil
+            rawError = "—"
             detail = "地址镜像 \(address ?? "10.7.1.1")"
         case .connecting, .reasserting:
             phase = .preparing
@@ -83,6 +248,11 @@ final class TunnelProbe: ObservableObject {
         case .disconnecting:
             phase = .preparing
             detail = "正在断开"
+        case .invalid:
+            // 配置被从 设置 → VPN 与设备管理 里删掉了，下次重新建一条。
+            self.manager = nil
+            phase = .idle
+            detail = "还没有隧道配置"
         default:
             phase = .idle
             detail = address.map { "还没连 · \($0)" } ?? "还没连"
@@ -121,17 +291,28 @@ final class TunnelProbe: ObservableObject {
 
     func start() async {
         phase = .preparing
-        detail = "正在写入 VPN 配置"
+        failure = nil
+        rawError = "—"
+        detail = "正在检查签名"
+
+        if let pre = Self.preflightFailure() {
+            fail(pre)
+            return
+        }
 
         do {
+            detail = "正在写入 VPN 配置"
             let mgr = try await findOrMakeManager()
             mgr.isEnabled = true
             try await mgr.saveToPreferences()
             try await mgr.loadFromPreferences()
 
             guard let proto = mgr.protocolConfiguration as? NETunnelProviderProtocol else {
-                phase = .failed("配置类型不对")
-                detail = "读出来的配置不是 Packet Tunnel"
+                fail(Failure(
+                    kind: .other,
+                    title: "连接失败",
+                    detail: "连不上（配置类型不对，不是 Packet Tunnel）。点『复制诊断』把信息发给开发者。",
+                    raw: "protocol is not NETunnelProviderProtocol"))
                 return
             }
 
@@ -148,31 +329,57 @@ final class TunnelProbe: ObservableObject {
                 if status == .connecting || status == .reasserting { sawConnecting = true }
                 if status == .connected {
                     phase = .running
+                    failure = nil
+                    rawError = "—"
                     address = NetworkStatus.vpnState().tunnelAddress
                     detail = "地址镜像 \(address ?? "10.7.1.1")"
                     return
                 }
                 if status == .disconnected,
                    sawConnecting || Date().timeIntervalSince(startedAt) > 3 {
-                    phase = .failed("隧道没起来")
-                    detail = "设置 → 通用 → VPN 与设备管理，把 FishHUD 那条删掉再点重试"
+                    fail(Self.notStartedFailure(raw: "status disconnected"))
                     return
                 }
             }
 
-            phase = .failed("20 秒没连上")
-            detail = "点一下重试；还不行就把 FishHUD 那条 VPN 删掉重连"
+            fail(Self.timeoutFailure(raw: "20s timeout"))
         } catch {
-            let text = String(describing: error)
-            phase = .failed(text)
-            detail = text
+            fail(Self.failure(for: error))
         }
     }
 
     func stop() {
         manager?.connection.stopVPNTunnel()
         phase = .idle
+        failure = nil
         detail = "已停止"
         address = nil
+    }
+
+    // MARK: - 诊断
+
+    /// 「复制诊断」复制出去的文本：别人失败时把它发回来就能定位。
+    var diagnosticsText: String {
+        let appex = Self.bundledAppexURL != nil ? "有" : "无"
+        let ent = "主 App \(Self.appEntitlement.rawValue)、扩展 \(Self.extensionEntitlement.rawValue)"
+        let stage: String
+        if isRunning {
+            stage = "running"
+        } else if failure != nil {
+            stage = "failed"
+        } else if phase == .preparing {
+            stage = "preparing"
+        } else {
+            stage = "idle"
+        }
+        return """
+        FishHUD \(DeviceInfo.appVersion)
+        机型: \(DeviceInfo.machine) · 系统: iPadOS \(DeviceInfo.systemVersion)
+        隧道扩展: \(Self.resolvedProviderBundleId)（包内：\(appex)）
+        NE 权限: \(ent)（packet-tunnel-provider）
+        阶段: \(stage)
+        错误: \(failure?.raw ?? rawError)
+        说明: \(failure?.detail ?? detail)
+        """
     }
 }
