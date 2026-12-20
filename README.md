@@ -1,4 +1,4 @@
-# FishHUD 2.6.2
+# FishHUD 2.6.3
 
 一页启动器：在 iPad 上给《和平精英》带起苹果官方的 Metal 帧率面板（`MTL_HUD_ENABLED`），不接电脑、不越狱。
 

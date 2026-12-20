@@ -32,11 +32,11 @@ pub const PORT: u16 = 51821;
 /// 这一端（本机响应端）的固定私钥。
 const SERVER_PRIVATE: &str = "QfH120/Bkxr6HZ+vesAIRb7DucRKqsEW5eomK0dm0+o=";
 /// 响应端公钥（上面私钥推出来的）。
-const SERVER_PUBLIC: &str = "zi4bCW7sXobvbzmYTxDrrkpBrxe7Sx4+qLJpmbL86W8=";
+const SERVER_PUBLIC: &str = "AtQxpI9JfpuC5gPuF1YE9JwFX8kGEeogIOHcbU83C3w=";
 /// 配置里客户端那一侧的固定私钥。
 const CLIENT_PRIVATE: &str = "tJHAM7wqDgb8FnJq4yGHygCe79n7Py3CAxMKx1PsRoE=";
 /// 客户端公钥（由上面的私钥推出）。
-const CLIENT_PUBLIC: &str = "oFP7i9BCqvdlDNxTo3bvOcE36ReO7Lg6zE4QSZFc4y4=";
+const CLIENT_PUBLIC: &str = "Z3AMQC5JjftP7ev1RNb74BO4CUKEE/jjtzMxBYY+218=";
 
 /// 交给 WireGuard App 导入的配置文本。
 ///
