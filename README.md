@@ -1,8 +1,6 @@
 # FishHUD 2.6.3
 
-一页启动器：在 iPad 上给《和平精英》带起苹果官方的 Metal 帧率面板（`MTL_HUD_ENABLED`），不接电脑、不越狱。
-
-> **免费 Apple ID 签的包（没有 Network Extension / VPN 权限）也能用**：隧道方式选「自动」时，检测到没有 VPN 权限会自动改走 WireGuard（装个 WireGuard App，用 App 里「导出配置」把 `FishHUD.conf` 导进去再连接），详见下方「签名要求」。
+一页启动器：在 iPad 上给任意游戏或 App 带起苹果官方的 Metal 帧率面板（`MTL_HUD_ENABLED`），不接电脑、不越狱。
 
 > 2.0.0 起，之前那套（ReplayKit 播送扩展、ScreenCaptureKit 抓屏验证、PiP 小窗）全部废掉，只留这条路。
 > 原理来自 [iOS-MetalHUD-Injector](https://github.com/wurezhwe/iOS-MetalHUD-Injector)（MIT）：配对 → 回环 VPN 连到设备自己的 RSD → 用 `launchapplication` 把 `MTL_HUD_*` 环境变量塞给目标进程。
@@ -10,7 +8,7 @@
 ## 一屏只有四件事
 
 1. VPN / 配对两个状态灯，点一下就去做对应的事
-2. 「启动 和平精英」一个大按钮（认包名或名字，认不出可手动换并记住）
+2. 「启动」一个大按钮（认包名或名字，认不出可手动换并记住；带 Metal 的游戏或 App 都行）
 3. 三档预设：右上·小 / 右上·中 / 左上·小
 4. 「细调」折叠：大小滑杆、九宫格位置、显示内容（Lite / FPS / Default / Rich / Full）
 
