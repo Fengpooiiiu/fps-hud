@@ -17,7 +17,6 @@ struct ContentView: View {
     @State private var showAppList = false
     @State private var showGuide = false
     @State private var showDiagnostics = false
-    @State private var showThermal = false
     @State private var showIntro = true
     @State private var copiedTunnelDiag = false
     @State private var showTunnelModeDialog = false
@@ -98,9 +97,6 @@ struct ContentView: View {
         .sheet(isPresented: $showGuide) { guideSheet }
         .sheet(isPresented: $showDiagnostics) {
             OverallDiagnosticsView().environmentObject(model)
-        }
-        .sheet(isPresented: $showThermal) {
-            ThermalSheet(dayMode: dayMode)
         }
         .sheet(item: $shareFile) { file in
             ActivityView(items: [file.url])
@@ -511,14 +507,6 @@ struct ContentView: View {
                     showDiagnostics = true
                 } label: {
                     smallButton("诊断", systemImage: "waveform.path.ecg")
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    Haptics.light()
-                    showThermal = true
-                } label: {
-                    smallButton("温控", systemImage: "thermometer.sun.fill")
                 }
                 .buttonStyle(.plain)
             }
